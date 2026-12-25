@@ -55,13 +55,16 @@ impl App {
             session.docker_group_compose,
         );
         let mut http = HttpModule::new();
-        http.restore_session(
-            session.http_collection.as_deref(),
-            &session.http_method,
-            &session.http_url,
-            session.http_sidebar_focus.as_deref(),
-            &session.http_collapsed_folders,
-        );
+        if session.http_workspace.as_deref() == Some(http.workspace.root.to_string_lossy().as_ref())
+        {
+            http.restore_session(
+                session.http_collection.as_deref(),
+                &session.http_method,
+                &session.http_url,
+                session.http_sidebar_focus.as_deref(),
+                &session.http_collapsed_folders,
+            );
+        }
         let mut git = GitModule::new(tx);
         git.restore_session(session.git_sub_tab.as_deref(), session.git_focus.as_deref());
         let utils = UtilsModule::new();
@@ -118,6 +121,7 @@ impl App {
             docker_container_id: self.docker.session_container_id(),
             docker_sub_tab: Some(self.docker.sub_tab_key().to_string()),
             docker_group_compose: self.docker.group_by_compose,
+            http_workspace: Some(self.http.workspace.root.to_string_lossy().to_string()),
             http_collection,
             http_method,
             http_url,
@@ -595,13 +599,7 @@ impl App {
     }
 
     fn render_bufferline(&self, frame: &mut Frame, area: Rect) {
-        let title_strs = [
-            " 1:todo ",
-            " 2:docker ",
-            " 3:http ",
-            " 4:git ",
-            " 5:utils ",
-        ];
+        let title_strs = [" 1:todo ", " 2:docker ", " 3:http ", " 4:git ", " 5:utils "];
         let titles: Vec<Line> = title_strs.iter().map(|s| Line::from(*s)).collect();
 
         // Match ratatui's Tabs layout: padding_left(" ") + title + padding_right(" ") + divider("│").

@@ -4,7 +4,7 @@ use super::ui;
 use crate::{
     action::{Action, UtilsAction},
     modules::Module,
-    modules::http::export::copy_to_clipboard,
+    modules::utils::tools::copy_to_clipboard,
     modules::utils::tools::{kill_pid, kill_port},
     theme::VimMode,
 };

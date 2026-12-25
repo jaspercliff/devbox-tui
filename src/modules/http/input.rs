@@ -119,7 +119,25 @@ impl HttpModule {
                             self.input_mode = InputMode::Normal;
                         }
                     }
-                    AuthConfig::None => {
+                    AuthConfig::ApiKey {
+                        key,
+                        value,
+                        placement,
+                    } => {
+                        if *field_idx == 0 {
+                            *key = buffer.clone();
+                            *field_idx = 1;
+                            *buffer = value.clone();
+                        } else if *field_idx == 1 {
+                            *value = buffer.clone();
+                            *field_idx = 2;
+                            *buffer = placement.clone();
+                        } else {
+                            *placement = buffer.clone();
+                            self.input_mode = InputMode::Normal;
+                        }
+                    }
+                    AuthConfig::None | AuthConfig::Inherit => {
                         self.input_mode = InputMode::Normal;
                     }
                 },
@@ -148,6 +166,24 @@ impl HttpModule {
                 }
                 _ => {}
             },
+            InputMode::RenamingRequest { target_idx, buffer } => match key.code {
+                KeyCode::Esc => {
+                    self.input_mode = InputMode::Normal;
+                }
+                KeyCode::Enter => {
+                    let idx = *target_idx;
+                    let name = buffer.clone();
+                    self.input_mode = InputMode::Normal;
+                    self.rename_request(idx, &name, tx);
+                }
+                KeyCode::Backspace => {
+                    buffer.pop();
+                }
+                KeyCode::Char(c) => {
+                    buffer.push(c);
+                }
+                _ => {}
+            },
             InputMode::NewFolder { buffer } => match key.code {
                 KeyCode::Esc => {
                     self.input_mode = InputMode::Normal;
@@ -165,150 +201,6 @@ impl HttpModule {
                 }
                 _ => {}
             },
-            InputMode::ExportModal { format, scroll } => {
-                let cur_fmt = *format;
-                match key.code {
-                    KeyCode::Esc | KeyCode::Char('q') => {
-                        self.input_mode = InputMode::Normal;
-                    }
-                    KeyCode::Char('1') => {
-                        *format = ExportFormat::Curl;
-                        *scroll = 0;
-                    }
-                    KeyCode::Char('2') => {
-                        *format = ExportFormat::Xh;
-                        *scroll = 0;
-                    }
-                    KeyCode::Char('3') => {
-                        *format = ExportFormat::Bruno;
-                        *scroll = 0;
-                    }
-                    KeyCode::Char('4') => {
-                        *format = ExportFormat::Postman;
-                        *scroll = 0;
-                    }
-                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
-                        *format = cur_fmt.next();
-                        *scroll = 0;
-                    }
-                    KeyCode::Left | KeyCode::Char('h') => {
-                        *format = cur_fmt.prev();
-                        *scroll = 0;
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        *scroll = scroll.saturating_add(2);
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        *scroll = scroll.saturating_sub(2);
-                    }
-                    KeyCode::Char('y') | KeyCode::Enter => {
-                        self.sync_body_from_editor();
-                        let text = render_export(&self.current, cur_fmt);
-                        match copy_to_clipboard(&text) {
-                            Ok(()) => {
-                                let _ = tx.send(Action::Notify {
-                                    message: format!("Copied {} to clipboard", cur_fmt.label()),
-                                    is_error: false,
-                                });
-                            }
-                            Err(err) => {
-                                let _ = tx.send(Action::Notify {
-                                    message: err,
-                                    is_error: true,
-                                });
-                            }
-                        }
-                    }
-                    KeyCode::Char('w') => {
-                        self.sync_body_from_editor();
-                        self.export_to_file(cur_fmt, tx);
-                    }
-                    _ => {}
-                }
-            }
-            InputMode::ImportPrompt { buffer } => match key.code {
-                KeyCode::Esc => {
-                    self.input_mode = InputMode::Normal;
-                }
-                KeyCode::Enter => {
-                    let path = buffer.clone();
-                    self.input_mode = InputMode::Normal;
-                    self.import_path(&path, tx);
-                }
-                KeyCode::Backspace => {
-                    buffer.pop();
-                }
-                KeyCode::Char(c) => {
-                    buffer.push(c);
-                }
-                _ => {}
-            },
-            InputMode::ImportConflict => {
-                if self.pending_import.is_none() {
-                    self.input_mode = InputMode::Normal;
-                    return true;
-                }
-                match key.code {
-                    KeyCode::Esc => {
-                        self.pending_import = None;
-                        self.input_mode = InputMode::Normal;
-                        let _ = tx.send(Action::Notify {
-                            message: "Import cancelled".to_string(),
-                            is_error: false,
-                        });
-                    }
-                    KeyCode::Char('j') | KeyCode::Down => {
-                        if let Some(pending) = &mut self.pending_import {
-                            let count = pending.conflicts.len();
-                            pending.selected = (pending.selected + 1).min(count.saturating_sub(1));
-                        }
-                    }
-                    KeyCode::Char('k') | KeyCode::Up => {
-                        if let Some(pending) = &mut self.pending_import {
-                            pending.selected = pending.selected.saturating_sub(1);
-                        }
-                    }
-                    KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3') => {
-                        let resolution = match key.code {
-                            KeyCode::Char('1') => ConflictResolution::Overwrite,
-                            KeyCode::Char('2') => ConflictResolution::KeepBoth,
-                            _ => ConflictResolution::Skip,
-                        };
-                        if let Some(pending) = &mut self.pending_import
-                            && let Some(c) = pending.conflicts.get_mut(pending.selected)
-                        {
-                            c.resolution = Some(resolution);
-                        }
-                    }
-                    KeyCode::Char('o')
-                    | KeyCode::Char('O')
-                    | KeyCode::Char('b')
-                    | KeyCode::Char('B')
-                    | KeyCode::Char('s')
-                    | KeyCode::Char('S')
-                    | KeyCode::Enter => {
-                        let force = key.code != KeyCode::Enter;
-                        let default = match key.code {
-                            KeyCode::Char('b') | KeyCode::Char('B') => ConflictResolution::KeepBoth,
-                            KeyCode::Char('s') | KeyCode::Char('S') => ConflictResolution::Skip,
-                            _ => ConflictResolution::Overwrite,
-                        };
-                        let Some(mut pending) = self.pending_import.take() else {
-                            self.input_mode = InputMode::Normal;
-                            return true;
-                        };
-                        for conflict in &mut pending.conflicts {
-                            if force || conflict.resolution.is_none() {
-                                conflict.resolution = Some(default);
-                            }
-                        }
-                        self.input_mode = InputMode::Normal;
-                        self.apply_import(&pending.bundle, &pending.conflicts, tx);
-                    }
-                    _ => {}
-                }
-                return true;
-            }
             InputMode::SearchingSidebar { buffer, original } => match key.code {
                 KeyCode::Esc => {
                     let original = original.clone();
@@ -393,7 +285,7 @@ impl HttpModule {
                                 if *editing_val {
                                     pair.value = buffer.clone();
                                     *editing_kv = None;
-                                    save_environments(&self.environments);
+                                    let _ = self.workspace.write_environment(env);
                                 } else {
                                     pair.key = buffer.clone();
                                     *editing_val = true;
@@ -416,7 +308,7 @@ impl HttpModule {
 
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
-                        save_environments(&self.environments);
+                        self.persist_all_envs();
                         self.input_mode = InputMode::Normal;
                     }
                     KeyCode::Char(c) if c.is_ascii_digit() => {
@@ -478,7 +370,7 @@ impl HttpModule {
                             };
                             self.active_env = next;
                             save_active_env(next);
-                            save_environments(&self.environments);
+                            let _ = self.workspace.delete_environment(&removed);
                             *var_idx = 0;
                             *editing_kv = None;
                             let _ = tx.send(Action::Notify {
@@ -503,8 +395,8 @@ impl HttpModule {
                             && let Some(env) = self.environments.get_mut(env_idx)
                             && let Some(pair) = env.vars.get_mut(*var_idx)
                         {
-                            pair.enabled = !pair.enabled;
-                            save_environments(&self.environments);
+                            pair.disabled = !pair.disabled;
+                            let _ = self.workspace.write_environment(env);
                         }
                     }
                     KeyCode::Char('a') => {
@@ -533,7 +425,7 @@ impl HttpModule {
                             if !env.vars.is_empty() {
                                 *var_idx = (*var_idx).min(env.vars.len() - 1);
                             }
-                            save_environments(&self.environments);
+                            let _ = self.workspace.write_environment(env);
                         }
                     }
                     _ => {}
@@ -547,7 +439,20 @@ impl HttpModule {
                     };
                 }
                 KeyCode::Enter => {
-                    let name = buffer.trim().to_string();
+                    let old_env_name = self
+                        .active_env
+                        .and_then(|i| self.environments.get(i))
+                        .map(|e| e.name.clone());
+                    let name = Self::qualified_env_name(
+                        &self.workspace,
+                        self.current.folder.as_deref(),
+                        buffer,
+                        if *is_new {
+                            None
+                        } else {
+                            old_env_name.as_deref()
+                        },
+                    );
                     if name.is_empty() {
                         let _ = tx.send(Action::Notify {
                             message: "Environment name cannot be empty".to_string(),
@@ -571,7 +476,8 @@ impl HttpModule {
                             let idx = self.environments.len() - 1;
                             self.active_env = Some(idx);
                             save_active_env(Some(idx));
-                            save_environments(&self.environments);
+                            let env = self.environments[idx].clone();
+                            self.persist_env(&env);
                             let _ = tx.send(Action::Notify {
                                 message: format!("Created environment '{name}'"),
                                 is_error: false,
@@ -586,8 +492,11 @@ impl HttpModule {
                             && let Some(env) = self.environments.get_mut(env_idx)
                         {
                             let old_name = env.name.clone();
+                            let mut old_env = env.clone();
+                            old_env.name = old_name.clone();
+                            let _ = self.workspace.delete_environment(&old_env);
                             env.name = name.clone();
-                            save_environments(&self.environments);
+                            let _ = self.workspace.write_environment(env);
                             let _ = tx.send(Action::Notify {
                                 message: format!("Renamed environment '{old_name}' -> '{name}'"),
                                 is_error: false,

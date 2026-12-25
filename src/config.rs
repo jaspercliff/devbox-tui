@@ -23,6 +23,9 @@ impl Theme {
     }
 }
 
+const ENV_HTTP_WORK_DIR: &str = "DEVBOX_TUI_HTTP_WORK_DIR";
+const DEFAULT_HTTP_WORK_DIR_NAME: &str = "x-http";
+
 /// User configuration loaded from `~/.devbox-tui/config.json` (or
 /// `DEVBOX_TUI_CONFIG`). Every field has a default and can be overridden by
 /// `DEVBOX_TUI_*` environment variables.
@@ -40,6 +43,10 @@ pub struct Config {
     pub reminder_check_secs: u64,
     /// How often (seconds) to persist the UI session.
     pub session_save_secs: u64,
+    /// Working directory for HTTP OpenCollection requests when no collection
+    /// repository is detected from the current directory. Defaults to a
+    /// subdirectory of the system temp directory.
+    pub http_work_dir: Option<String>,
 }
 
 impl Default for Config {
@@ -51,6 +58,7 @@ impl Default for Config {
             auto_archive_check_secs: 60,
             reminder_check_secs: 1,
             session_save_secs: 5,
+            http_work_dir: None,
         }
     }
 }
@@ -97,6 +105,11 @@ impl Config {
         if let Some(v) = env_u64("DEVBOX_TUI_SESSION_SAVE_SECS") {
             self.session_save_secs = v;
         }
+        if let Ok(value) = std::env::var(ENV_HTTP_WORK_DIR)
+            && !value.trim().is_empty()
+        {
+            self.http_work_dir = Some(value);
+        }
     }
 
     fn clamp(&mut self) {
@@ -129,6 +142,15 @@ pub fn get() -> &'static Config {
     CONFIG.get_or_init(Config::load)
 }
 
+/// Resolve the HTTP working directory: configured path if present, otherwise
+/// `<tmp>/x-http`. Used when the current directory is outside any collection.
+pub fn http_work_dir() -> PathBuf {
+    match get().http_work_dir.as_deref().map(str::trim) {
+        Some(path) if !path.is_empty() => crate::modules::http::workspace::expand_work_dir(path),
+        _ => std::env::temp_dir().join(DEFAULT_HTTP_WORK_DIR_NAME),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Config, Theme};
@@ -142,7 +164,7 @@ mod tests {
         assert_eq!(default.reminder_check_secs, 1);
 
         let cfg = Config::from_json(
-            r#"{"theme":"light","tick_ms":100,"auto_archive_days":14,"session_save_secs":10}"#,
+            r#"{"theme":"light","tick_ms":100,"auto_archive_days":14,"session_save_secs":10,"http_work_dir":"/tmp/my-http"}"#,
         )
         .unwrap();
         assert_eq!(cfg.theme, Theme::Light);
@@ -150,6 +172,7 @@ mod tests {
         assert_eq!(cfg.auto_archive_days, 14);
         assert_eq!(cfg.session_save_secs, 10);
         assert_eq!(cfg.reminder_check_secs, 1);
+        assert_eq!(cfg.http_work_dir.as_deref(), Some("/tmp/my-http"));
     }
 
     #[test]

@@ -1,4 +1,9 @@
 use super::*;
+use crate::modules::utils::tools::extract_json_path;
+
+const DEFAULT_ENV_NAME: &str = "dev";
+const USAGE_EXTRACT: &str = "Usage: :extract <json.path> [env_var]";
+const MSG_NO_RESPONSE: &str = "No response yet to extract from";
 
 impl HttpModule {
     pub(super) fn handle_command(&mut self, cmd: &str, tx: &mpsc::UnboundedSender<Action>) -> bool {
@@ -25,16 +30,11 @@ impl HttpModule {
             }
             return true;
         }
-        if let Some(rest) = cmd.strip_prefix("curl ") {
-            let full = format!("curl {rest}");
-            self.import_path(&full, tx);
-            return true;
-        }
         if let Some(rest) = cmd.strip_prefix("extract ") {
             let mut parts = rest.split_whitespace();
             let Some(json_path) = parts.next() else {
                 let _ = tx.send(Action::Notify {
-                    message: "Usage: :extract <json.path> [env_var]".to_string(),
+                    message: USAGE_EXTRACT.to_string(),
                     is_error: true,
                 });
                 return true;
@@ -44,17 +44,17 @@ impl HttpModule {
                 .unwrap_or_else(|| json_path.rsplit('.').next().unwrap_or(json_path));
             let Some(resp) = &self.response else {
                 let _ = tx.send(Action::Notify {
-                    message: "No response yet to extract from".to_string(),
+                    message: MSG_NO_RESPONSE.to_string(),
                     is_error: true,
                 });
                 return true;
             };
-            match crate::modules::http::export::extract_json_path(&resp.body, json_path) {
+            match extract_json_path(&resp.body, json_path) {
                 Ok(val) => {
                     let env_idx = self.active_env.unwrap_or(0);
                     if self.environments.is_empty() {
                         self.environments.push(HttpEnvironment {
-                            name: "dev".to_string(),
+                            name: DEFAULT_ENV_NAME.to_string(),
                             vars: Vec::new(),
                         });
                     }
@@ -62,11 +62,17 @@ impl HttpModule {
                     let env = &mut self.environments[env_idx];
                     if let Some(existing) = env.vars.iter_mut().find(|v| v.key == var_name) {
                         existing.value = val.clone();
-                        existing.enabled = true;
+                        existing.disabled = false;
                     } else {
                         env.vars.push(KeyValuePair::new(var_name, val.clone()));
                     }
-                    save_environments(&self.environments);
+                    if let Err(err) = self.workspace.write_environment(env) {
+                        let _ = tx.send(Action::Notify {
+                            message: err,
+                            is_error: true,
+                        });
+                        return true;
+                    }
                     let env_name = self.environments[env_idx].name.clone();
                     let _ = tx.send(Action::Notify {
                         message: format!("Saved {{{{{var_name}}}}} = {val} in [{env_name}]"),
@@ -82,14 +88,26 @@ impl HttpModule {
             }
             return true;
         }
-        if let Some(rest) = cmd.strip_prefix("import") {
-            let path = rest.trim();
-            if path.is_empty() {
-                self.input_mode = InputMode::ImportPrompt {
-                    buffer: String::new(),
+        if let Some(rest) = cmd
+            .strip_prefix("workspace ")
+            .or_else(|| cmd.strip_prefix("ws "))
+        {
+            self.open_workspace(rest, tx);
+            return true;
+        }
+        if cmd == "reload" {
+            self.reload_workspace(tx);
+            return true;
+        }
+        if let Some(rest) = cmd.strip_prefix("rename") {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                self.input_mode = InputMode::RenamingRequest {
+                    target_idx: None,
+                    buffer: self.current.name.clone(),
                 };
             } else {
-                self.import_path(path, tx);
+                self.rename_request(None, arg, tx);
             }
             return true;
         }
@@ -126,38 +144,6 @@ impl HttpModule {
                     self.current.body = pretty;
                     self.body_editor = Self::make_textarea(&self.current.body);
                 }
-                true
-            }
-            "export" | "curl" => {
-                self.sync_body_from_editor();
-                self.input_mode = InputMode::ExportModal {
-                    format: ExportFormat::Curl,
-                    scroll: 0,
-                };
-                true
-            }
-            "xh" => {
-                self.sync_body_from_editor();
-                self.input_mode = InputMode::ExportModal {
-                    format: ExportFormat::Xh,
-                    scroll: 0,
-                };
-                true
-            }
-            "bruno" => {
-                self.sync_body_from_editor();
-                self.input_mode = InputMode::ExportModal {
-                    format: ExportFormat::Bruno,
-                    scroll: 0,
-                };
-                true
-            }
-            "postman" => {
-                self.sync_body_from_editor();
-                self.input_mode = InputMode::ExportModal {
-                    format: ExportFormat::Postman,
-                    scroll: 0,
-                };
                 true
             }
             "saveresponse" | "saveresp" => {

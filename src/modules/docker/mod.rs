@@ -34,7 +34,7 @@ use crate::{
         ContainerDetail, ContainerItem, ContainerStats, DockerClient, ImageDetail, ImageItem,
         NetworkItem, VolumeItem, format_bytes_adaptive,
     },
-    modules::http::export::copy_to_clipboard,
+    modules::utils::tools::copy_to_clipboard,
     theme::VimMode,
 };
 

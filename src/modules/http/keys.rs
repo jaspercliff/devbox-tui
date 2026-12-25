@@ -1,4 +1,8 @@
 use super::*;
+use crate::modules::utils::tools::copy_to_clipboard;
+
+const DEFAULT_NEW_REQUEST_NAME: &str = "New Request";
+const DEFAULT_NEW_URL: &str = "https://";
 
 impl HttpModule {
     pub(super) fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
@@ -219,10 +223,25 @@ impl HttpModule {
                 };
                 return;
             }
+            KeyCode::Char('r') => {
+                if self.focus == HttpFocus::Sidebar && self.sidebar_tab == SidebarTab::Collections {
+                    if let Some(CollectionRow::Request { index, .. }) = self.selected_row() {
+                        let name = self.collections[index].name.clone();
+                        self.input_mode = InputMode::RenamingRequest {
+                            target_idx: Some(index),
+                            buffer: name,
+                        };
+                    }
+                } else {
+                    self.input_mode = InputMode::RenamingRequest {
+                        target_idx: None,
+                        buffer: self.current.name.clone(),
+                    };
+                }
+                return;
+            }
             KeyCode::Char('y') => {
-                if self.focus == HttpFocus::Response
-                    && let Some(resp) = &self.response
-                {
+                if let Some(resp) = &self.response {
                     let body = resp.pretty_json.as_deref().unwrap_or(&resp.body);
                     match copy_to_clipboard(body) {
                         Ok(()) => {
@@ -238,13 +257,7 @@ impl HttpModule {
                             });
                         }
                     }
-                    return;
                 }
-                self.sync_body_from_editor();
-                self.input_mode = InputMode::ExportModal {
-                    format: ExportFormat::Xh,
-                    scroll: 0,
-                };
                 return;
             }
             KeyCode::Char('n') => {
@@ -253,8 +266,8 @@ impl HttpModule {
                 if self.focus != HttpFocus::Response {
                     let folder = self.selected_folder();
                     self.load_request(HttpRequestSpec {
-                        name: "New Request".to_string(),
-                        url: "https://".to_string(),
+                        name: DEFAULT_NEW_REQUEST_NAME.to_string(),
+                        url: DEFAULT_NEW_URL.to_string(),
                         body: String::new(),
                         folder,
                         ..Default::default()
@@ -268,12 +281,6 @@ impl HttpModule {
                 self.input_mode = InputMode::EnvModal {
                     var_idx: 0,
                     editing_kv: None,
-                };
-                return;
-            }
-            KeyCode::Char('I') => {
-                self.input_mode = InputMode::ImportPrompt {
-                    buffer: String::new(),
                 };
                 return;
             }
@@ -452,7 +459,7 @@ impl HttpModule {
                             }
                             KeyCode::Char(' ') => {
                                 if let Some(pair) = list.get_mut(*idx) {
-                                    pair.enabled = !pair.enabled;
+                                    pair.disabled = !pair.disabled;
                                 }
                             }
                             KeyCode::Char('a') => {
@@ -487,14 +494,19 @@ impl HttpModule {
                     RequestTab::Body => match key.code {
                         KeyCode::Char('B') => {
                             self.sync_body_from_editor();
-                            self.current.body_type = self.current.body_type.toggle();
+                            self.current.body_type = if key.modifiers.contains(KeyModifiers::SHIFT)
+                            {
+                                self.current.body_type.prev()
+                            } else {
+                                self.current.body_type.next()
+                            };
                             self.form_idx = 0;
                             let _ = tx.send(Action::Notify {
                                 message: format!("Body mode: {}", self.current.body_type.label()),
                                 is_error: false,
                             });
                         }
-                        _ if self.current.body_type == BodyType::FormData => {
+                        _ if self.current.body_type.is_kv() => {
                             let len = self.current.form_fields.len();
                             if self.form_idx >= len && len > 0 {
                                 self.form_idx = len - 1;
@@ -512,7 +524,7 @@ impl HttpModule {
                                     if let Some(field) =
                                         self.current.form_fields.get_mut(self.form_idx)
                                     {
-                                        field.enabled = !field.enabled;
+                                        field.disabled = !field.disabled;
                                     }
                                 }
                                 KeyCode::Char('f') | KeyCode::Char('F') => {
@@ -570,16 +582,7 @@ impl HttpModule {
                     },
                     RequestTab::Auth => match key.code {
                         KeyCode::Char('a') => {
-                            self.current.auth = match self.current.auth {
-                                AuthConfig::None => AuthConfig::Bearer {
-                                    token: String::new(),
-                                },
-                                AuthConfig::Bearer { .. } => AuthConfig::Basic {
-                                    username: String::new(),
-                                    password: String::new(),
-                                },
-                                AuthConfig::Basic { .. } => AuthConfig::None,
-                            };
+                            self.current.auth = self.current.auth.next();
                         }
                         KeyCode::Enter | KeyCode::Char('e') => match &self.current.auth {
                             AuthConfig::Bearer { token } => {
@@ -594,7 +597,13 @@ impl HttpModule {
                                     buffer: username.clone(),
                                 };
                             }
-                            AuthConfig::None => {}
+                            AuthConfig::ApiKey { key, .. } => {
+                                self.input_mode = InputMode::EditingAuth {
+                                    field_idx: 0,
+                                    buffer: key.clone(),
+                                };
+                            }
+                            AuthConfig::None | AuthConfig::Inherit => {}
                         },
                         _ => {}
                     },

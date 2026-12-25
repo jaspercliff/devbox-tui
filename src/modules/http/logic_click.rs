@@ -92,10 +92,8 @@ impl HttpModule {
                 }
                 self.focus = HttpFocus::Request;
                 self.request_tab = RequestTab::Body;
-                let target = if a == 1 {
-                    BodyType::FormData
-                } else {
-                    BodyType::Raw
+                let Some(target) = BodyType::ALL.get(a as usize).copied() else {
+                    return;
                 };
                 if self.current.body_type != target {
                     self.sync_body_from_editor();

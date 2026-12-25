@@ -56,27 +56,6 @@ pub(super) fn folder_ancestors(path: &str) -> Vec<String> {
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConflictResolution {
-    Overwrite,
-    KeepBoth,
-    Skip,
-}
-
-#[derive(Debug, Clone)]
-pub struct ImportConflictEntry {
-    pub existing_idx: usize,
-    pub incoming_idx: usize,
-    pub resolution: Option<ConflictResolution>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PendingImport {
-    pub bundle: ImportBundle,
-    pub conflicts: Vec<ImportConflictEntry>,
-    pub selected: usize,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputMode {
     Normal,
@@ -100,17 +79,13 @@ pub enum InputMode {
     NamingSave {
         buffer: String,
     },
+    RenamingRequest {
+        target_idx: Option<usize>,
+        buffer: String,
+    },
     NewFolder {
         buffer: String,
     },
-    ExportModal {
-        format: ExportFormat,
-        scroll: u16,
-    },
-    ImportPrompt {
-        buffer: String,
-    },
-    ImportConflict,
     SearchingSidebar {
         buffer: String,
         original: String,
@@ -148,6 +123,7 @@ pub enum DeleteTarget {
 
 /// In-memory snapshot of the most recent collection deletion for Ctrl+Z undo.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum HttpUndo {
     DeleteRequest {
         index: usize,
@@ -179,6 +155,7 @@ pub struct HttpModule {
 
     pub environments: Vec<HttpEnvironment>,
     pub active_env: Option<usize>,
+    pub workspace: crate::modules::http::workspace::HttpWorkspace,
 
     pub current: HttpRequestSpec,
     pub param_idx: usize,
@@ -188,7 +165,6 @@ pub struct HttpModule {
 
     /// Case-insensitive filter applied to Collections / History sidebar items.
     pub sidebar_search: String,
-    pub(super) pending_import: Option<PendingImport>,
 
     pub response: Option<HttpResponseData>,
     pub response_error: Option<String>,

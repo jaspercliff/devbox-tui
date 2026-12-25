@@ -1,18 +1,30 @@
 use super::*;
+use crate::modules::http::workspace::HttpWorkspace;
+
+const ENV_NAME_NONE: &str = "none";
+const MSG_NAME_EMPTY: &str = "Request name cannot be empty";
+const MSG_NO_COLLECTION: &str = "No opencollection.yml found";
 
 impl HttpModule {
     pub fn new() -> Self {
-        let collections = load_collections();
-        let mut folders: Vec<String> = Vec::new();
-        for f in load_folders() {
-            if let Some(norm) = normalize_folder(&f) {
-                for anc in folder_ancestors(&norm) {
-                    if !folders.contains(&anc) {
-                        folders.push(anc);
-                    }
-                }
+        let root = std::env::current_dir()
+            .ok()
+            .and_then(|d| HttpWorkspace::resolve(&d))
+            .unwrap_or_else(crate::config::http_work_dir);
+
+        let data = HttpWorkspace::load(root.clone()).unwrap_or_else(|_| {
+            crate::modules::http::workspace::WorkspaceData {
+                workspace: HttpWorkspace::empty(root),
+                requests: Vec::new(),
+                folders: Vec::new(),
+                environments: Vec::new(),
             }
-        }
+        });
+        let workspace = data.workspace;
+        let collections = data.requests;
+        let mut folders = data.folders;
+        let environments = data.environments;
+
         for c in &collections {
             if let Some(f) = &c.folder {
                 for anc in folder_ancestors(f) {
@@ -31,7 +43,6 @@ impl HttpModule {
             history_state.select(Some(0));
         }
 
-        let environments = load_environments();
         let active_env = if environments.is_empty() {
             None
         } else {
@@ -58,13 +69,13 @@ impl HttpModule {
             history_state,
             environments,
             active_env,
+            workspace,
             current,
             param_idx: 0,
             header_idx: 0,
             form_idx: 0,
             body_editor,
             sidebar_search: String::new(),
-            pending_import: None,
             response: None,
             response_error: None,
             response_scroll: 0,
@@ -89,13 +100,67 @@ impl HttpModule {
     pub fn active_env_name(&self) -> &str {
         self.active_env_ref()
             .map(|e| e.name.as_str())
-            .unwrap_or("none")
+            .unwrap_or(ENV_NAME_NONE)
+    }
+
+    /// Directory holding the currently selected request's `.yml` file.
+    /// Falls back to `<collection>/<relative folder>` when the full path is
+    /// too wide for the sidebar status line.
+    pub fn current_working_dir(&self, max_chars: usize) -> String {
+        let full = HttpWorkspace::display_dir(&self.current.folder, &self.workspace.root);
+        if full.chars().count() <= max_chars {
+            return full;
+        }
+        match &self.current.folder {
+            Some(folder) if !folder.is_empty() => {
+                if self.workspace.aggregated {
+                    folder.clone()
+                } else {
+                    format!("{}/{}", self.workspace.collection_name, folder)
+                }
+            }
+            _ => self.workspace.collection_name.clone(),
+        }
     }
 
     pub(super) fn set_active_env(&mut self, idx: Option<usize>) {
         let valid = idx.filter(|i| *i < self.environments.len());
         self.active_env = valid;
         save_active_env(valid);
+    }
+
+    /// In an aggregated workspace, qualify a bare environment name with its
+    /// collection prefix so it round-trips to the same collection on reload.
+    pub(super) fn qualified_env_name(
+        workspace: &HttpWorkspace,
+        current_folder: Option<&str>,
+        raw: &str,
+        old_name: Option<&str>,
+    ) -> String {
+        use crate::modules::http::workspace::FOLDER_SEPARATOR;
+        let raw = raw.trim();
+        if !workspace.aggregated || raw.contains(FOLDER_SEPARATOR) {
+            return raw.to_string();
+        }
+        let prefix = old_name
+            .filter(|n| n.contains(FOLDER_SEPARATOR))
+            .and_then(|n| n.split(FOLDER_SEPARATOR).next())
+            .or_else(|| current_folder.and_then(|f| f.split(FOLDER_SEPARATOR).next()))
+            .or(workspace.default_collection.as_deref());
+        match prefix {
+            Some(prefix) if !prefix.is_empty() => format!("{prefix}{FOLDER_SEPARATOR}{raw}"),
+            _ => raw.to_string(),
+        }
+    }
+
+    pub(super) fn persist_env(&self, env: &HttpEnvironment) {
+        let _ = self.workspace.write_environment(env);
+    }
+
+    pub(super) fn persist_all_envs(&self) {
+        for env in &self.environments {
+            self.persist_env(env);
+        }
     }
 
     pub fn response_content(&self) -> Option<&str> {
@@ -132,6 +197,125 @@ impl HttpModule {
 
     pub(super) fn sync_body_from_editor(&mut self) {
         self.current.body = self.body_editor.lines().join("\n");
+    }
+
+    pub(super) fn rename_request(
+        &mut self,
+        target_idx: Option<usize>,
+        new_name: &str,
+        tx: &mpsc::UnboundedSender<Action>,
+    ) {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            let _ = tx.send(Action::Notify {
+                message: MSG_NAME_EMPTY.to_string(),
+                is_error: true,
+            });
+            return;
+        }
+        let new_name = trimmed.to_string();
+        if let Some(idx) = target_idx {
+            if let Some(req) = self.collections.get_mut(idx) {
+                let old_name = req.name.clone();
+                let old_folder = req.folder.clone();
+                req.name = new_name.clone();
+                if self.current.name == old_name && self.current.folder == old_folder {
+                    self.current.name = new_name.clone();
+                }
+                let updated = req.clone();
+                let _ = self
+                    .workspace
+                    .rename_request(&old_folder, &old_name, &updated);
+            }
+        } else {
+            let old_name = self.current.name.clone();
+            let old_folder = self.current.folder.clone();
+            self.current.name = new_name.clone();
+            if let Some(req) = self
+                .collections
+                .iter_mut()
+                .find(|c| c.name == old_name && c.folder == old_folder)
+            {
+                req.name = new_name.clone();
+                let updated = req.clone();
+                let _ = self
+                    .workspace
+                    .rename_request(&old_folder, &old_name, &updated);
+            }
+        }
+        let _ = tx.send(Action::Notify {
+            message: format!("Renamed to '{new_name}'"),
+            is_error: false,
+        });
+    }
+
+    pub(super) fn open_workspace(&mut self, dir: &str, tx: &mpsc::UnboundedSender<Action>) {
+        let path = crate::modules::http::workspace::expand_work_dir(dir);
+        let Some(root) = HttpWorkspace::resolve(&path) else {
+            let _ = tx.send(Action::Notify {
+                message: format!("{MSG_NO_COLLECTION} in '{}'", path.display()),
+                is_error: true,
+            });
+            return;
+        };
+
+        match HttpWorkspace::load(root) {
+            Ok(data) => {
+                let count = data.requests.len();
+                let ws_name = data.workspace.collection_name.clone();
+                self.workspace = data.workspace;
+                self.collections = data.requests;
+                self.folders = data.folders;
+                self.collapsed.clear();
+                if data.environments.is_empty() {
+                    self.environments.clear();
+                    self.active_env = None;
+                } else {
+                    self.environments = data.environments;
+                    self.active_env = Some(0);
+                }
+                if let Some(first) = self.collections.first().cloned() {
+                    self.load_request(first);
+                }
+                self.clamp_sidebar_selection();
+                let _ = tx.send(Action::Notify {
+                    message: format!("Opened '{ws_name}' ({count} requests)"),
+                    is_error: false,
+                });
+            }
+            Err(err) => {
+                let _ = tx.send(Action::Notify {
+                    message: err,
+                    is_error: true,
+                });
+            }
+        }
+    }
+
+    pub(super) fn reload_workspace(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        let root = self.workspace.root.clone();
+        match HttpWorkspace::load(root) {
+            Ok(data) => {
+                let count = data.requests.len();
+                self.workspace = data.workspace;
+                self.collections = data.requests;
+                self.folders = data.folders;
+                if !data.environments.is_empty() {
+                    self.environments = data.environments;
+                }
+                self.clamp_sidebar_selection();
+                let _ = tx.send(Action::Notify {
+                    message: format!("Reloaded {count} requests from disk"),
+                    is_error: false,
+                });
+            }
+            Err(err) => {
+                let _ = tx.send(Action::Notify {
+                    message: err,
+                    is_error: true,
+                });
+            }
+        }
     }
 
     pub fn select_collection_index(&mut self, idx: usize) {
@@ -403,12 +587,13 @@ impl HttpModule {
     /// Folder that new requests / imports should land in: the selected folder,
     /// or the folder containing the selected request.
     pub(super) fn selected_folder(&self) -> Option<String> {
-        match self.selected_row()? {
+        let folder = match self.selected_row()? {
             CollectionRow::Folder { path, .. } => Some(path),
             CollectionRow::Request { index, .. } => {
                 self.collections.get(index).and_then(|c| c.folder.clone())
             }
-        }
+        };
+        folder.or_else(|| self.workspace.default_collection.clone())
     }
 
     pub(super) fn expand_folder(&mut self, folder: &str) {
@@ -442,8 +627,14 @@ impl HttpModule {
             });
             return;
         };
+        if let Err(err) = self.workspace.ensure_folder_dir(&path) {
+            let _ = tx.send(Action::Notify {
+                message: err,
+                is_error: true,
+            });
+            return;
+        }
         self.ensure_folder(&path);
-        save_folders(&self.folders);
         self.expand_folder(&path);
         let rows = self.collection_rows();
         if let Some(row_idx) = rows
@@ -491,8 +682,7 @@ impl HttpModule {
             requests: removed_requests,
             folders: removed_folders,
         });
-        save_collections(&self.collections);
-        save_folders(&self.folders);
+        let _ = self.workspace.delete_folder(path);
         self.clamp_sidebar_selection();
         let _ = tx.send(Action::Notify {
             message: format!("Deleted folder '{path}' ({removed_reqs} request(s), Ctrl+Z undo)"),
@@ -509,7 +699,9 @@ impl HttpModule {
             index,
             spec: removed.clone(),
         });
-        save_collections(&self.collections);
+        let _ = self
+            .workspace
+            .delete_request(&removed.folder, &removed.name);
         self.clamp_sidebar_selection();
         let _ = tx.send(Action::Notify {
             message: format!("Deleted '{}' (Ctrl+Z undo)", removed.name),
@@ -530,7 +722,7 @@ impl HttpModule {
             HttpUndo::DeleteRequest { index, spec } => {
                 let pos = index.min(self.collections.len());
                 self.collections.insert(pos, spec.clone());
-                save_collections(&self.collections);
+                let _ = self.workspace.write_request(&spec);
                 self.select_collection_item(pos);
                 let _ = tx.send(Action::Notify {
                     message: format!("Restored '{}'", spec.name),
@@ -557,8 +749,22 @@ impl HttpModule {
                         self.collections.push(spec);
                     }
                 }
-                save_collections(&self.collections);
-                save_folders(&self.folders);
+                if let Err(err) = self.workspace.ensure_folder_dir(&path) {
+                    let _ = tx.send(Action::Notify {
+                        message: err,
+                        is_error: true,
+                    });
+                    return;
+                }
+                for spec in &self.collections {
+                    if spec
+                        .folder
+                        .as_deref()
+                        .is_some_and(|f| f == path || f.starts_with(&format!("{path}/")))
+                    {
+                        let _ = self.workspace.write_request(spec);
+                    }
+                }
                 self.clamp_sidebar_selection();
                 let _ = tx.send(Action::Notify {
                     message: format!("Restored folder '{path}'"),
@@ -693,6 +899,80 @@ impl HttpModule {
         self.response_match_pos = None;
     }
 
+    pub(super) fn suggested_response_filename(&self) -> String {
+        let name: String = self
+            .current
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let base = name.trim_matches('_');
+        let base = if base.is_empty() { "response" } else { base };
+        let content_type = self
+            .response
+            .as_ref()
+            .and_then(|r| {
+                r.headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            })
+            .map(|(_, v)| v.to_lowercase())
+            .unwrap_or_default();
+        let ext = if content_type.contains("json") {
+            "json"
+        } else if content_type.contains("xml") {
+            "xml"
+        } else if content_type.contains("html") {
+            "html"
+        } else if content_type.contains("image/png") {
+            "png"
+        } else if content_type.contains("image/jpeg") {
+            "jpg"
+        } else {
+            "txt"
+        };
+        format!("{base}.{ext}")
+    }
+
+    pub(super) fn save_response_to_file(&self, raw: &str, tx: &mpsc::UnboundedSender<Action>) {
+        let Some(resp) = &self.response else {
+            let _ = tx.send(Action::Notify {
+                message: "No response to save".to_string(),
+                is_error: true,
+            });
+            return;
+        };
+        let path = raw.trim();
+        if path.is_empty() {
+            return;
+        }
+        let expanded = crate::modules::http::workspace::expand_work_dir(path);
+        match std::fs::write(&expanded, &resp.raw_bytes) {
+            Ok(()) => {
+                let _ = tx.send(Action::Notify {
+                    message: format!(
+                        "Saved response to {} ({} bytes)",
+                        expanded.display(),
+                        resp.size_bytes
+                    ),
+                    is_error: false,
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(Action::Notify {
+                    message: format!("Write failed: {e}"),
+                    is_error: true,
+                });
+            }
+        }
+    }
+
     pub(super) fn save_current_to_collection(
         &mut self,
         name: String,
@@ -719,7 +999,13 @@ impl HttpModule {
             self.collections.len() - 1
         };
 
-        save_collections(&self.collections);
+        if let Err(err) = self.workspace.write_request(&self.current) {
+            let _ = tx.send(Action::Notify {
+                message: err,
+                is_error: true,
+            });
+            return;
+        }
         self.select_collection_item(saved_idx);
         let _ = tx.send(Action::Notify {
             message: format!("Saved '{}'", self.current.name),

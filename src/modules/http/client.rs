@@ -5,6 +5,14 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+const AUTH_PLACEMENT_HEADER: &str = "header";
+const AUTH_PLACEMENT_QUERY: &str = "query";
+const DEFAULT_REQUEST_NAME: &str = "New Request";
+const DEFAULT_URL_PREFIX: &str = "https://";
+const DEFAULT_ACCEPT_HEADER: &str = "Accept";
+const DEFAULT_ACCEPT_VALUE: &str = "application/json";
+const HTTP_TIMEOUT_SECS: u64 = 30;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HttpMethod {
     Get,
@@ -69,7 +77,16 @@ impl HttpMethod {
 pub struct KeyValuePair {
     pub key: String,
     pub value: String,
-    pub enabled: bool,
+    /// Disabled in the OpenCollection YAML (`disabled: true`).
+    #[serde(default = "default_true")]
+    pub disabled: bool,
+    /// Query params only: `path` params are substituted into the URL template.
+    #[serde(default)]
+    pub is_path: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl KeyValuePair {
@@ -77,7 +94,8 @@ impl KeyValuePair {
         Self {
             key: key.into(),
             value: value.into(),
-            enabled: true,
+            disabled: false,
+            is_path: false,
         }
     }
 }
@@ -85,31 +103,140 @@ impl KeyValuePair {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthConfig {
     None,
-    Bearer { token: String },
-    Basic { username: String, password: String },
+    Inherit,
+    Bearer {
+        token: String,
+    },
+    Basic {
+        username: String,
+        password: String,
+    },
+    ApiKey {
+        key: String,
+        value: String,
+        /// `header` (default) or `query`.
+        placement: String,
+    },
 }
 
+impl AuthConfig {
+    pub fn label(&self) -> &'static str {
+        match self {
+            AuthConfig::None => "None",
+            AuthConfig::Inherit => "Inherit",
+            AuthConfig::Bearer { .. } => "Bearer",
+            AuthConfig::Basic { .. } => "Basic",
+            AuthConfig::ApiKey { .. } => "API Key",
+        }
+    }
+
+    /// Cycle through auth types: None -> Bearer -> Basic -> API Key -> Inherit.
+    pub fn next(&self) -> Self {
+        match self {
+            AuthConfig::None => AuthConfig::Bearer {
+                token: String::new(),
+            },
+            AuthConfig::Bearer { .. } => AuthConfig::Basic {
+                username: String::new(),
+                password: String::new(),
+            },
+            AuthConfig::Basic { .. } => AuthConfig::ApiKey {
+                key: String::new(),
+                value: String::new(),
+                placement: AUTH_PLACEMENT_HEADER.to_string(),
+            },
+            AuthConfig::ApiKey { .. } => AuthConfig::Inherit,
+            AuthConfig::Inherit => AuthConfig::None,
+        }
+    }
+}
+
+/// OpenCollection body types (the `http.body.type` value).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 pub enum BodyType {
     #[default]
-    Raw,
-    FormData,
+    None,
+    Json,
+    Text,
+    Xml,
+    Sparql,
+    FormUrlEncoded,
+    MultipartForm,
+    File,
 }
 
 impl BodyType {
-    pub fn toggle(self) -> Self {
+    pub const ALL: [BodyType; 7] = [
+        BodyType::None,
+        BodyType::Json,
+        BodyType::Text,
+        BodyType::Xml,
+        BodyType::FormUrlEncoded,
+        BodyType::MultipartForm,
+        BodyType::File,
+    ];
+
+    pub fn yaml_name(self) -> &'static str {
         match self {
-            BodyType::Raw => BodyType::FormData,
-            BodyType::FormData => BodyType::Raw,
+            BodyType::None => "none",
+            BodyType::Json => "json",
+            BodyType::Text => "text",
+            BodyType::Xml => "xml",
+            BodyType::Sparql => "sparql",
+            BodyType::FormUrlEncoded => "form-urlencoded",
+            BodyType::MultipartForm => "multipart-form",
+            BodyType::File => "file",
+        }
+    }
+
+    pub fn parse_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "json" => BodyType::Json,
+            "text" => BodyType::Text,
+            "xml" => BodyType::Xml,
+            "sparql" => BodyType::Sparql,
+            "form-urlencoded" => BodyType::FormUrlEncoded,
+            "multipart-form" => BodyType::MultipartForm,
+            "file" => BodyType::File,
+            _ => BodyType::None,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            BodyType::Raw => "Raw",
-            BodyType::FormData => "multipart/form-data",
+            BodyType::None => "None",
+            BodyType::Json => "JSON",
+            BodyType::Text => "Text",
+            BodyType::Xml => "XML",
+            BodyType::Sparql => "SPARQL",
+            BodyType::FormUrlEncoded => "Form URL Encoded",
+            BodyType::MultipartForm => "Multipart Form",
+            BodyType::File => "File",
         }
+    }
+
+    /// Body types that store their payload in the text editor (`http.body.data`).
+    pub fn is_raw(self) -> bool {
+        matches!(
+            self,
+            BodyType::Json | BodyType::Text | BodyType::Xml | BodyType::Sparql
+        )
+    }
+
+    /// Body types that store a key/value list (`http.body.data[]`).
+    pub fn is_kv(self) -> bool {
+        matches!(self, BodyType::FormUrlEncoded | BodyType::MultipartForm)
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|b| *b == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|b| *b == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 }
 
@@ -118,7 +245,8 @@ pub struct FormField {
     pub key: String,
     /// Text value, or file path when `is_file` is true.
     pub value: String,
-    pub enabled: bool,
+    #[serde(default)]
+    pub disabled: bool,
     #[serde(default)]
     pub is_file: bool,
 }
@@ -128,7 +256,7 @@ impl FormField {
         Self {
             key: key.into(),
             value: value.into(),
-            enabled: true,
+            disabled: false,
             is_file,
         }
     }
@@ -141,33 +269,43 @@ pub struct HttpRequestSpec {
     pub url: String,
     pub params: Vec<KeyValuePair>,
     pub headers: Vec<KeyValuePair>,
+    /// Raw body text (`json`/`text`/`xml`/`sparql`).
     pub body: String,
     pub auth: AuthConfig,
-    /// Folder path inside Collections, e.g. `Some("My API/Auth")`; `None` = root.
+    /// Folder path inside the collection, e.g. `Some("My API/Auth")`; `None` = root.
     #[serde(default)]
     pub folder: Option<String>,
     #[serde(default)]
     pub body_type: BodyType,
+    /// Entries of `form-urlencoded` / `multipart-form` bodies.
     #[serde(default)]
     pub form_fields: Vec<FormField>,
+    /// `info.seq` ordering hint.
+    #[serde(default)]
+    pub seq: Option<u32>,
+    /// Request-level variables (`runtime.variables`), override environment values.
+    #[serde(default)]
+    pub vars: Vec<KeyValuePair>,
 }
 
 impl Default for HttpRequestSpec {
     fn default() -> Self {
         Self {
-            name: "Get IP / Headers".to_string(),
+            name: DEFAULT_REQUEST_NAME.to_string(),
             method: HttpMethod::Get,
-            url: "https://httpbin.org/get".to_string(),
+            url: DEFAULT_URL_PREFIX.to_string(),
             params: vec![],
-            headers: vec![
-                KeyValuePair::new("Accept", "application/json"),
-                KeyValuePair::new("Content-Type", "application/json"),
-            ],
-            body: "{\n  \"hello\": \"world\"\n}".to_string(),
+            headers: vec![KeyValuePair::new(
+                DEFAULT_ACCEPT_HEADER,
+                DEFAULT_ACCEPT_VALUE,
+            )],
+            body: String::new(),
             auth: AuthConfig::None,
             folder: None,
-            body_type: BodyType::Raw,
+            body_type: BodyType::None,
             form_fields: Vec::new(),
+            seq: None,
+            vars: Vec::new(),
         }
     }
 }
@@ -239,15 +377,22 @@ pub fn substitute_vars(input: &str, vars: &HashMap<String, String>) -> String {
 }
 
 pub fn resolve_spec(spec: &HttpRequestSpec, env: Option<&HttpEnvironment>) -> HttpRequestSpec {
-    let Some(env) = env else {
-        return spec.clone();
-    };
-    let map: HashMap<String, String> = env
-        .vars
-        .iter()
-        .filter(|kv| kv.enabled && !kv.key.trim().is_empty())
-        .map(|kv| (kv.key.trim().to_string(), kv.value.clone()))
-        .collect();
+    let mut map: HashMap<String, String> = HashMap::new();
+    if let Some(env) = env {
+        for kv in env.vars.iter().filter(|kv| !kv.disabled) {
+            let k = kv.key.trim();
+            if !k.is_empty() {
+                map.insert(k.to_string(), kv.value.clone());
+            }
+        }
+    }
+    // Request-level variables (runtime.variables) override environment values.
+    for kv in spec.vars.iter().filter(|kv| !kv.disabled) {
+        let k = kv.key.trim();
+        if !k.is_empty() {
+            map.insert(k.to_string(), kv.value.clone());
+        }
+    }
 
     if map.is_empty() {
         return spec.clone();
@@ -268,14 +413,27 @@ pub fn resolve_spec(spec: &HttpRequestSpec, env: Option<&HttpEnvironment>) -> Ht
         f.key = substitute_vars(&f.key, &map);
         f.value = substitute_vars(&f.value, &map);
     }
+    for v in &mut resolved.vars {
+        v.value = substitute_vars(&v.value, &map);
+    }
     resolved.auth = match &spec.auth {
         AuthConfig::None => AuthConfig::None,
+        AuthConfig::Inherit => AuthConfig::Inherit,
         AuthConfig::Bearer { token } => AuthConfig::Bearer {
             token: substitute_vars(token, &map),
         },
         AuthConfig::Basic { username, password } => AuthConfig::Basic {
             username: substitute_vars(username, &map),
             password: substitute_vars(password, &map),
+        },
+        AuthConfig::ApiKey {
+            key,
+            value,
+            placement,
+        } => AuthConfig::ApiKey {
+            key: substitute_vars(key, &map),
+            value: substitute_vars(value, &map),
+            placement: placement.clone(),
         },
     };
     resolved
@@ -302,7 +460,7 @@ async fn build_multipart(fields: &[FormField]) -> Result<reqwest::multipart::For
     let mut form = reqwest::multipart::Form::new();
     for field in fields
         .iter()
-        .filter(|f| f.enabled && !f.key.trim().is_empty())
+        .filter(|f| !f.disabled && !f.key.trim().is_empty())
     {
         if field.is_file {
             let path = expand_path(&field.value);
@@ -331,36 +489,61 @@ pub async fn execute_request(
         return Err("URL cannot be empty".to_string());
     }
 
-    let full_url = if url_str.starts_with("http://") || url_str.starts_with("https://") {
+    let mut full_url = if url_str.starts_with("http://") || url_str.starts_with("https://") {
         url_str.to_string()
     } else {
-        format!("https://{url_str}")
+        format!("{DEFAULT_URL_PREFIX}{url_str}")
     };
 
+    // OpenCollection `path` params are substituted into the URL template.
+    for p in spec
+        .params
+        .iter()
+        .filter(|p| p.is_path && !p.disabled && !p.key.trim().is_empty())
+    {
+        let key = p.key.trim();
+        full_url = full_url
+            .replace(&format!("{{{{{key}}}}}"), p.value.as_str())
+            .replace(&format!(":{key}"), p.value.as_str());
+    }
+
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
         .build()
         .map_err(|e| format!("Client error: {e}"))?;
 
     let mut req = client.request(spec.method.to_reqwest(), &full_url);
 
-    let active_params: Vec<(&str, &str)> = spec
+    let mut active_params: Vec<(String, String)> = spec
         .params
         .iter()
-        .filter(|p| p.enabled && !p.key.trim().is_empty())
-        .map(|p| (p.key.trim(), p.value.as_str()))
+        .filter(|p| !p.is_path && !p.disabled && !p.key.trim().is_empty())
+        .map(|p| (p.key.trim().to_string(), p.value.clone()))
         .collect();
+
+    // API key placed in the query string (`placement: query`).
+    if let AuthConfig::ApiKey {
+        key,
+        value,
+        placement,
+    } = &spec.auth
+        && placement.eq_ignore_ascii_case(AUTH_PLACEMENT_QUERY)
+        && !key.trim().is_empty()
+    {
+        active_params.push((key.trim().to_string(), value.clone()));
+    }
+
     if !active_params.is_empty() {
         req = req.query(&active_params);
     }
 
-    let is_multipart = spec.body_type == BodyType::FormData
+    let is_multipart = spec.body_type == BodyType::MultipartForm
         && !matches!(spec.method, HttpMethod::Get | HttpMethod::Head);
 
     for h in spec
         .headers
         .iter()
-        .filter(|h| h.enabled && !h.key.trim().is_empty())
+        .filter(|h| !h.disabled && !h.key.trim().is_empty())
     {
         // For multipart requests, let reqwest set the Content-Type (with boundary).
         if is_multipart && h.key.trim().eq_ignore_ascii_case("content-type") {
@@ -370,12 +553,19 @@ pub async fn execute_request(
     }
 
     match &spec.auth {
-        AuthConfig::None => {}
+        AuthConfig::None | AuthConfig::Inherit => {}
         AuthConfig::Bearer { token } if !token.trim().is_empty() => {
             req = req.bearer_auth(token.trim());
         }
         AuthConfig::Basic { username, password } if !username.is_empty() => {
             req = req.basic_auth(username, Some(password));
+        }
+        AuthConfig::ApiKey {
+            key,
+            value,
+            placement,
+        } if !key.trim().is_empty() && !placement.eq_ignore_ascii_case(AUTH_PLACEMENT_QUERY) => {
+            req = req.header(key.trim(), value.as_str());
         }
         _ => {}
     }
@@ -383,10 +573,26 @@ pub async fn execute_request(
     if is_multipart {
         let form = build_multipart(&spec.form_fields).await?;
         req = req.multipart(form);
-    } else if !matches!(spec.method, HttpMethod::Get | HttpMethod::Head)
-        && !spec.body.trim().is_empty()
+    } else if spec.body_type == BodyType::FormUrlEncoded
+        && !matches!(spec.method, HttpMethod::Get | HttpMethod::Head)
     {
-        req = req.body(spec.body.clone());
+        let pairs: Vec<(String, String)> = spec
+            .form_fields
+            .iter()
+            .filter(|f| !f.disabled && !f.key.trim().is_empty())
+            .map(|f| (f.key.trim().to_string(), f.value.clone()))
+            .collect();
+        req = req.form(&pairs);
+    } else if !matches!(spec.method, HttpMethod::Get | HttpMethod::Head) {
+        match spec.body_type {
+            BodyType::File => {
+                // File bodies are not supported by the inline runner yet; skip silently.
+            }
+            _ if !spec.body.trim().is_empty() => {
+                req = req.body(spec.body.clone());
+            }
+            _ => {}
+        }
     }
 
     let started = Instant::now();
@@ -442,44 +648,6 @@ fn state_dir() -> Option<PathBuf> {
     crate::storage::state_dir()
 }
 
-fn state_file_path() -> Option<PathBuf> {
-    state_dir().map(|d| d.join("http.json"))
-}
-
-pub fn load_environments() -> Vec<HttpEnvironment> {
-    if let Some(path) = state_dir().map(|d| d.join("http_envs.json"))
-        && let Ok(content) = fs::read_to_string(path)
-        && let Ok(envs) = serde_json::from_str::<Vec<HttpEnvironment>>(&content)
-        && !envs.is_empty()
-    {
-        return envs;
-    }
-
-    vec![
-        HttpEnvironment {
-            name: "dev".to_string(),
-            vars: vec![
-                KeyValuePair::new("base_url", "https://httpbin.org"),
-                KeyValuePair::new("token", "dev-token-123"),
-            ],
-        },
-        HttpEnvironment {
-            name: "staging".to_string(),
-            vars: vec![
-                KeyValuePair::new("base_url", "https://staging.example.com"),
-                KeyValuePair::new("token", "staging-token-456"),
-            ],
-        },
-        HttpEnvironment {
-            name: "prod".to_string(),
-            vars: vec![
-                KeyValuePair::new("base_url", "https://api.example.com"),
-                KeyValuePair::new("token", ""),
-            ],
-        },
-    ]
-}
-
 pub fn load_active_env() -> Option<usize> {
     let path = state_dir()?.join("http_active_env.json");
     let content = fs::read_to_string(path).ok()?;
@@ -494,15 +662,6 @@ pub fn save_active_env(idx: Option<usize>) {
     };
     if let Ok(json) = serde_json::to_string(&idx) {
         let _ = crate::storage::write_atomic(&dir.join("http_active_env.json"), json.as_bytes());
-    }
-}
-
-pub fn save_environments(envs: &[HttpEnvironment]) {
-    let Some(dir) = state_dir() else {
-        return;
-    };
-    if let Ok(json) = serde_json::to_string_pretty(envs) {
-        let _ = crate::storage::write_atomic(&dir.join("http_envs.json"), json.as_bytes());
     }
 }
 
@@ -522,60 +681,6 @@ pub fn save_history(items: &[HttpHistoryEntry]) {
     };
     if let Ok(json) = serde_json::to_string_pretty(items) {
         let _ = crate::storage::write_atomic(&dir.join("http_history.json"), json.as_bytes());
-    }
-}
-
-pub fn load_collections() -> Vec<HttpRequestSpec> {
-    if let Some(path) = state_file_path()
-        && let Ok(content) = fs::read_to_string(path)
-        && let Ok(items) = serde_json::from_str::<Vec<HttpRequestSpec>>(&content)
-        && !items.is_empty()
-    {
-        return items;
-    }
-
-    vec![
-        HttpRequestSpec::default(),
-        HttpRequestSpec {
-            name: "Create Post".to_string(),
-            method: HttpMethod::Post,
-            url: "https://httpbin.org/post".to_string(),
-            params: vec![],
-            headers: vec![KeyValuePair::new("Content-Type", "application/json")],
-            body: "{\n  \"title\": \"devbox-tui\",\n  \"ok\": true\n}".to_string(),
-            auth: AuthConfig::None,
-            folder: None,
-            body_type: BodyType::Raw,
-            form_fields: Vec::new(),
-        },
-    ]
-}
-
-pub fn save_collections(items: &[HttpRequestSpec]) {
-    let Some(path) = state_file_path() else {
-        return;
-    };
-    if let Ok(json) = serde_json::to_string_pretty(items) {
-        let _ = crate::storage::write_atomic(&path, json.as_bytes());
-    }
-}
-
-pub fn load_folders() -> Vec<String> {
-    if let Some(path) = state_dir().map(|d| d.join("http_folders.json"))
-        && let Ok(content) = fs::read_to_string(path)
-        && let Ok(items) = serde_json::from_str::<Vec<String>>(&content)
-    {
-        return items;
-    }
-    Vec::new()
-}
-
-pub fn save_folders(folders: &[String]) {
-    let Some(dir) = state_dir() else {
-        return;
-    };
-    if let Ok(json) = serde_json::to_string_pretty(folders) {
-        let _ = crate::storage::write_atomic(&dir.join("http_folders.json"), json.as_bytes());
     }
 }
 
@@ -641,7 +746,7 @@ mod tests {
 
         // Disabled env vars must not be substituted.
         let mut disabled_env = env.clone();
-        disabled_env.vars[1].enabled = false;
+        disabled_env.vars[1].disabled = true;
         let unresolved = resolve_spec(&spec, Some(&disabled_env));
         assert_eq!(unresolved.headers[0].value, "Bearer {{token}}");
     }

@@ -6,13 +6,12 @@ use ratatui::{
     widgets::{Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table, Wrap},
 };
 
-use super::{
-    CollectionRow, ConflictResolution, DeleteTarget, HttpFocus, HttpModule, InputMode, RequestTab,
-    ResponseTab, SidebarTab,
-    client::{AuthConfig, BodyType, FormField, HttpMethod, KeyValuePair, format_size},
-    export::{ExportFormat, render_export},
-};
 use super::click_kind::*;
+use super::{
+    CollectionRow, DeleteTarget, HttpFocus, HttpModule, InputMode, RequestTab, ResponseTab,
+    SidebarTab,
+    client::{AuthConfig, BodyType, FormField, HttpMethod, KeyValuePair, format_size},
+};
 use crate::click::{self, Click};
 use crate::theme;
 mod modals;
@@ -56,6 +55,15 @@ pub fn render_http(module: &mut HttpModule, frame: &mut Frame, area: Rect) {
         InputMode::NamingSave { buffer } => {
             render_save_modal(frame, area, buffer, &module.current.name)
         }
+        InputMode::RenamingRequest { buffer, .. } => render_input_modal(
+            frame,
+            area,
+            " ✎ Rename Request ",
+            theme::cyan(),
+            buffer,
+            "request name",
+            "Rename",
+        ),
         InputMode::NewFolder { buffer } => render_input_modal(
             frame,
             area,
@@ -65,11 +73,6 @@ pub fn render_http(module: &mut HttpModule, frame: &mut Frame, area: Rect) {
             "folder name (a/b for nesting)",
             "Create",
         ),
-        InputMode::ExportModal { format, scroll } => {
-            render_export_modal(module, frame, area, *format, *scroll);
-        }
-        InputMode::ImportPrompt { buffer } => render_import_modal(frame, area, buffer),
-        InputMode::ImportConflict => render_import_conflict_modal(module, frame, area),
         InputMode::SearchingSidebar { buffer, .. } => render_input_modal(
             frame,
             area,

@@ -11,6 +11,9 @@ pub struct Session {
     pub docker_container_id: Option<String>,
     pub docker_sub_tab: Option<String>,
     pub docker_group_compose: bool,
+    /// Working directory of the HTTP collection the session belongs to, so
+    /// stale editor state is not restored into a different workspace.
+    pub http_workspace: Option<String>,
     pub http_collection: Option<String>,
     pub http_method: String,
     pub http_url: String,
@@ -60,6 +63,7 @@ mod tests {
             docker_container_id: Some("abc123".to_string()),
             docker_sub_tab: Some("images".to_string()),
             docker_group_compose: true,
+            http_workspace: Some("/tmp/java-lab".to_string()),
             http_collection: Some("Get users".to_string()),
             http_method: "POST".to_string(),
             http_url: "https://example.com/api".to_string(),

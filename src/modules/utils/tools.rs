@@ -280,6 +280,68 @@ pub fn compute_line_diff(old_text: &str, new_text: &str) -> Vec<DiffLine> {
     out
 }
 
+const CLIPBOARD_MACOS: &str = "pbcopy";
+const CLIPBOARD_X11: &str = "xclip";
+const CLIPBOARD_X11_ARG: &str = "-selection";
+const CLIPBOARD_CLIPBOARD: &str = "clipboard";
+
+pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let (cmd, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        (CLIPBOARD_MACOS, &[])
+    } else {
+        (CLIPBOARD_X11, &[CLIPBOARD_X11_ARG, CLIPBOARD_CLIPBOARD])
+    };
+
+    let mut child = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Clipboard tool '{cmd}' unavailable: {e}"))?;
+
+    if let Some(stdin) = child.stdin.as_mut() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("Failed writing to clipboard: {e}"))?;
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("Clipboard command failed: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("Clipboard command exited with {status}"))
+    }
+}
+
+pub fn extract_json_path(json_text: &str, path: &str) -> Result<String, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(json_text).map_err(|e| format!("Response is not valid JSON: {e}"))?;
+    let mut cur = &val;
+    for seg in path.split('.').filter(|s| !s.is_empty()) {
+        if let Ok(idx) = seg.parse::<usize>()
+            && let Some(arr_item) = cur.get(idx)
+        {
+            cur = arr_item;
+            continue;
+        }
+        cur = cur
+            .get(seg)
+            .ok_or_else(|| format!("JSON path '{path}' not found (missing '{seg}')"))?;
+    }
+
+    Ok(match cur {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Null => "null".to_string(),
+        other => other.to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

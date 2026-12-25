@@ -1,6 +1,12 @@
 use super::*;
 use crate::click::{self, Click};
 
+const BODY_HINT_KEY: &str = " B:Next/Prev ";
+const FORM_HINT: &str = "a:Add · f:File/Text · Space:Toggle · x:Del";
+const RAW_HINT_EDIT: &str = "Editing (Esc to finish) · F:Format";
+const RAW_HINT_NORMAL: &str = "i/Enter:Edit · F:Format JSON";
+const AUTH_HINT: &str = " Press [a] to cycle Auth type, [Enter] to edit credentials";
+
 pub(crate) fn render_url_bar(module: &HttpModule, frame: &mut Frame, area: Rect) {
     click::add(area, Click::Module(PANE, 1, 0));
     let active = module.focus == HttpFocus::UrlBar;
@@ -33,7 +39,9 @@ pub(crate) fn render_url_bar(module: &HttpModule, frame: &mut Frame, area: Rect)
 
     let inner = theme::rounded_block().inner(area);
     let send_x = inner.x.saturating_add(
-        (1 + format!(" {} ", module.current.method.as_str()).chars().count()
+        (1 + format!(" {} ", module.current.method.as_str())
+            .chars()
+            .count()
             + 1
             + format!(" {} ", module.active_env_name()).chars().count()
             + 1
@@ -85,11 +93,15 @@ pub(crate) fn render_url_bar(module: &HttpModule, frame: &mut Frame, area: Rect)
     ]);
 
     let title = if is_editing {
-        " URL · Editing (Enter:Send, Esc:Done) ".to_string()
+        format!(" {} · Editing (Enter:Send, Esc:Done) ", module.current.name)
     } else {
-        " URL · E:Env u:Edit m:Method s:Send ".to_string()
+        format!(
+            " {} · r:Rename E:Env u:Edit m:Method s:Send ",
+            module.current.name
+        )
     };
 
+    let dir_label = format!(" 📁 {} ", module.current_working_dir(48));
     let p = Paragraph::new(line).block(
         theme::rounded_block()
             .border_style(theme::border_style(active))
@@ -98,7 +110,14 @@ pub(crate) fn render_url_bar(module: &HttpModule, frame: &mut Frame, area: Rect)
                 Style::default()
                     .fg(theme::cyan())
                     .add_modifier(Modifier::BOLD),
-            )),
+            ))
+            .title_bottom(
+                Line::from(Span::styled(
+                    dir_label,
+                    Style::default().fg(theme::fg_muted()),
+                ))
+                .right_aligned(),
+            ),
     );
 
     frame.render_widget(p, area);
@@ -139,7 +158,12 @@ pub(crate) fn render_request_pane(module: &mut HttpModule, frame: &mut Frame, ar
     for (idx, (_, label)) in tabs.iter().enumerate() {
         let width = label.len() as u16 + 2;
         click::add(
-            Rect { x: tx, y: area.y, width, height: 1 },
+            Rect {
+                x: tx,
+                y: area.y,
+                width,
+                height: 1,
+            },
             Click::Module(REQUEST_TAB, idx as u16, 0),
         );
         tx = tx.saturating_add(width + 1);
@@ -177,59 +201,45 @@ pub(crate) fn render_request_pane(module: &mut HttpModule, frame: &mut Frame, ar
                 .constraints([Constraint::Length(1), Constraint::Min(1)])
                 .split(inner);
 
-            let line = Line::from(vec![
-                Span::raw(" "),
-                pill("Raw".to_string(), module.current.body_type == BodyType::Raw),
-                Span::raw(" "),
-                pill(
-                    "Form Data".to_string(),
-                    module.current.body_type == BodyType::FormData,
-                ),
-                Span::styled("   B:Toggle   ", Style::default().fg(theme::fg_muted())),
-                Span::styled(
-                    match module.current.body_type {
-                        BodyType::Raw => {
-                            if editing {
-                                "Editing (Esc to finish) · F:Format"
-                            } else {
-                                "i/Enter:Edit · F:Format JSON"
-                            }
-                        }
-                        BodyType::FormData => "a:Add · f:File/Text · Space:Toggle · x:Del",
+            let mut title_spans = vec![Span::raw(" ")];
+            let mut tx = hint_chunks[0].x.saturating_add(1);
+            for (idx, body_type) in BodyType::ALL.iter().enumerate() {
+                let label = body_type.label();
+                if idx > 0 {
+                    title_spans.push(Span::raw(" "));
+                    tx = tx.saturating_add(1);
+                }
+                let width = label.chars().count() as u16 + 2;
+                title_spans.push(pill(
+                    label.to_string(),
+                    module.current.body_type == *body_type,
+                ));
+                click::add(
+                    Rect {
+                        x: tx,
+                        y: hint_chunks[0].y,
+                        width,
+                        height: 1,
                     },
-                    Style::default().fg(theme::fg_muted()),
-                ),
-            ]);
-            let raw_w = "Raw".len() as u16 + 2;
-            click::add(
-                Rect {
-                    x: hint_chunks[0].x.saturating_add(1),
-                    y: hint_chunks[0].y,
-                    width: raw_w,
-                    height: 1,
-                },
-                Click::Module(BODY_TYPE, 0, 0),
-            );
-            click::add(
-                Rect {
-                    x: hint_chunks[0].x.saturating_add(2 + raw_w),
-                    y: hint_chunks[0].y,
-                    width: "Form Data".len() as u16 + 2,
-                    height: 1,
-                },
-                Click::Module(BODY_TYPE, 1, 0),
-            );
-            frame.render_widget(Paragraph::new(line), hint_chunks[0]);
+                    Click::Module(BODY_TYPE, idx as u16, 0),
+                );
+                tx = tx.saturating_add(width);
+            }
+            let mode_hint = match module.current.body_type {
+                BodyType::FormUrlEncoded | BodyType::MultipartForm => FORM_HINT,
+                BodyType::None => "No body",
+                t if t.is_raw() && editing => RAW_HINT_EDIT,
+                t if t.is_raw() => RAW_HINT_NORMAL,
+                _ => "Enter:Edit",
+            };
+            title_spans.push(Span::styled(
+                format!("{BODY_HINT_KEY}{mode_hint}"),
+                Style::default().fg(theme::fg_muted()),
+            ));
+            frame.render_widget(Paragraph::new(Line::from(title_spans)), hint_chunks[0]);
 
             match module.current.body_type {
-                BodyType::Raw => {
-                    module.body_editor.set_block(Block::default());
-                    module.body_editor.set_cursor_line_style(Style::default());
-                    // Double-clicking the raw body starts editing it.
-                    click::add(hint_chunks[1], Click::Module(URL_EDIT, 1, 0));
-                    frame.render_widget(&module.body_editor, hint_chunks[1]);
-                }
-                BodyType::FormData => {
+                BodyType::FormUrlEncoded | BodyType::MultipartForm => {
                     render_form_editor(
                         frame,
                         hint_chunks[1],
@@ -237,6 +247,15 @@ pub(crate) fn render_request_pane(module: &mut HttpModule, frame: &mut Frame, ar
                         module.form_idx,
                         &module.input_mode,
                     );
+                }
+                BodyType::None => {
+                    frame.render_widget(Paragraph::new(""), hint_chunks[1]);
+                }
+                _ => {
+                    module.body_editor.set_block(Block::default());
+                    module.body_editor.set_cursor_line_style(Style::default());
+                    click::add(hint_chunks[1], Click::Module(URL_EDIT, 1, 0));
+                    frame.render_widget(&module.body_editor, hint_chunks[1]);
                 }
             }
         }
@@ -291,7 +310,7 @@ pub(crate) fn render_kv_editor(
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let (check, check_color) = if p.enabled {
+            let (check, check_color) = if !p.disabled {
                 ("[✓]", theme::green())
             } else {
                 ("[ ]", theme::fg_muted())
@@ -408,7 +427,7 @@ pub(crate) fn render_form_editor(
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            let (check, check_color) = if f.enabled {
+            let (check, check_color) = if !f.disabled {
                 ("[✓]", theme::green())
             } else {
                 ("[ ]", theme::fg_muted())
@@ -495,17 +514,17 @@ pub(crate) fn render_auth_pane(module: &HttpModule, frame: &mut Frame, area: Rec
         .fg(theme::yellow())
         .add_modifier(Modifier::BOLD);
     let mut lines = vec![Line::from(Span::styled(
-        " Press [a] to cycle Auth type, [Enter] to edit credentials",
+        AUTH_HINT,
         Style::default().fg(theme::fg_muted()),
     ))];
     lines.push(Line::from(""));
 
     match &module.current.auth {
-        AuthConfig::None => {
+        AuthConfig::None | AuthConfig::Inherit => {
             lines.push(Line::from(vec![
                 Span::styled(" Type: ", label),
                 Span::styled(
-                    " No Auth ",
+                    format!(" {} ", module.current.auth.label()),
                     Style::default()
                         .bg(theme::bg_highlight())
                         .fg(theme::fg_muted())
@@ -560,6 +579,42 @@ pub(crate) fn render_auth_pane(module: &HttpModule, frame: &mut Frame, area: Rec
             ]));
             lines.push(Line::from(vec![
                 Span::styled(" Password: ", label),
+                Span::styled(p_disp, Style::default().fg(theme::fg())),
+            ]));
+        }
+        AuthConfig::ApiKey {
+            key,
+            value,
+            placement,
+        } => {
+            let (k_disp, v_disp, p_disp) = match &module.input_mode {
+                InputMode::EditingAuth { field_idx, buffer } => match field_idx {
+                    0 => (format!("{buffer}▏"), value.clone(), placement.clone()),
+                    1 => (key.clone(), format!("{buffer}▏"), placement.clone()),
+                    _ => (key.clone(), value.clone(), format!("{buffer}▏")),
+                },
+                _ => (key.clone(), value.clone(), placement.clone()),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(" Type     : ", label),
+                Span::styled(
+                    " API Key ",
+                    Style::default()
+                        .bg(theme::cyan())
+                        .fg(theme::bg())
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled(" Key      : ", label),
+                Span::styled(k_disp, Style::default().fg(theme::fg())),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled(" Value    : ", label),
+                Span::styled(v_disp, Style::default().fg(theme::fg())),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled(" Placement: ", label),
                 Span::styled(p_disp, Style::default().fg(theme::fg())),
             ]));
         }

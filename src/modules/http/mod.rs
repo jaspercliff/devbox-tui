@@ -1,15 +1,15 @@
 pub mod client;
-pub mod export;
-mod import;
 mod input;
-mod logic_click;
 mod keys;
 mod logic;
+mod logic_click;
+pub mod oc_yaml;
 mod state;
 #[cfg(test)]
 mod tests;
 mod ui;
 mod update;
+pub mod workspace;
 
 pub use state::*;
 
@@ -22,7 +22,7 @@ pub(super) mod click_kind {
     pub const RESPONSE_TAB: u16 = 5; // a = 0 Body, 1 Headers
     pub const KV_ROW: u16 = 6; // a = row index (params/headers/form)
     pub const SEND: u16 = 7;
-    pub const BODY_TYPE: u16 = 8; // a = 0 Raw, 1 FormData
+    pub const BODY_TYPE: u16 = 8; // a = BodyType::ALL index
     pub const INPUT: u16 = 9; // a = 255 Enter, 254 Esc, otherwise focus field
     pub const CONFIRM: u16 = 10; // a = 1 confirm, 0 cancel
     pub const MODAL_OPTION: u16 = 11; // a = option index
@@ -43,12 +43,7 @@ use crate::{
     modules::http::client::{
         AuthConfig, BodyType, FormField, HttpEnvironment, HttpHistoryEntry, HttpMethod,
         HttpRequestSpec, HttpResponseData, KeyValuePair, execute_request, load_active_env,
-        load_collections, load_environments, load_folders, load_history, normalize_folder, now_hms,
-        resolve_spec, save_active_env, save_collections, save_environments, save_folders,
-        save_history,
-    },
-    modules::http::export::{
-        ExportFormat, ImportBundle, copy_to_clipboard, import_from_path, render_export,
+        load_history, normalize_folder, now_hms, resolve_spec, save_active_env, save_history,
     },
     theme::VimMode,
 };
@@ -66,10 +61,7 @@ impl Module for HttpModule {
         match self.input_mode {
             InputMode::Normal => VimMode::Normal,
             InputMode::SearchingResponse | InputMode::SearchingSidebar { .. } => VimMode::Search,
-            InputMode::ExportModal { .. }
-            | InputMode::EnvModal { .. }
-            | InputMode::ImportConflict
-            | InputMode::ConfirmDelete { .. } => VimMode::Command,
+            InputMode::EnvModal { .. } | InputMode::ConfirmDelete { .. } => VimMode::Command,
             _ => VimMode::Insert,
         }
     }
@@ -150,10 +142,10 @@ impl Module for HttpModule {
             ("n", "New"),
             ("N", "Folder"),
             ("E", "Env"),
-            ("y", "Export"),
+            ("y", "Copy"),
             ("/", "Search"),
             ("H", "Hist/Coll"),
-            ("I", "Import"),
+            ("r", "Rename"),
             ("B", "BodyMode"),
         ]
     }
