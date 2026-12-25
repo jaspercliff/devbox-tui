@@ -1,0 +1,162 @@
+pub mod client;
+mod input;
+mod keys;
+mod logic_actions;
+mod logic_click;
+mod logic_filters;
+mod state;
+mod ui;
+mod update;
+
+pub use state::*;
+
+/// Click kinds used with `crate::click::Click::Module(kind, a, b)`.
+pub(super) mod click_kind {
+    pub const SUB_TAB: u16 = 1; // a = DockerSubTab index
+    pub const PANE: u16 = 2; // a = FocusPane index (0 List, 1 Detail)
+    pub const ROW: u16 = 3; // a = visible row index
+    pub const DETAIL_TAB: u16 = 4; // a = DetailTab index
+    pub const CONFIRM: u16 = 5; // a = 1 confirm, 0 cancel
+    pub const INPUT: u16 = 6; // a = 255 submit, otherwise focus Run form field
+}
+
+use std::collections::VecDeque;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{Frame, layout::Rect, widgets::TableState};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    action::{Action, DockerAction},
+    modules::Module,
+    modules::docker::client::{
+        ContainerDetail, ContainerItem, ContainerStats, DockerClient, ImageDetail, ImageItem,
+        NetworkItem, VolumeItem, format_bytes_adaptive,
+    },
+    modules::http::export::copy_to_clipboard,
+    theme::VimMode,
+};
+
+impl Module for DockerModule {
+    fn title(&self) -> &'static str {
+        "Docker"
+    }
+
+    fn is_capturing_input(&self) -> bool {
+        self.filter_mode
+            || self.log_search_mode
+            || self.confirm_modal.is_some()
+            || !matches!(self.modal, DockerModal::None)
+    }
+
+    fn vim_mode(&self) -> VimMode {
+        if self.filter_mode || self.log_search_mode {
+            VimMode::Search
+        } else if matches!(
+            self.modal,
+            DockerModal::Pull { .. }
+                | DockerModal::Exec { .. }
+                | DockerModal::CopyFile { .. }
+                | DockerModal::Run { .. }
+        ) {
+            VimMode::Insert
+        } else if matches!(self.modal, DockerModal::ExecOutput { .. })
+            || self.confirm_modal.is_some()
+        {
+            VimMode::Command
+        } else {
+            VimMode::Normal
+        }
+    }
+
+    fn status_context(&self) -> String {
+        match self.sub_tab {
+            DockerSubTab::Containers => self
+                .selected_container()
+                .map(|c| format!("{} [{}]", c.name, c.state))
+                .unwrap_or_else(|| "containers".to_string()),
+            DockerSubTab::Images => self
+                .selected_image()
+                .map(|i| i.repo_tags.clone())
+                .unwrap_or_else(|| "images".to_string()),
+            DockerSubTab::Networks => self
+                .selected_network()
+                .map(|n| format!("{} [{}]", n.name, n.driver))
+                .unwrap_or_else(|| "networks".to_string()),
+            DockerSubTab::Volumes => self
+                .selected_volume()
+                .map(|v| format!("{} [{}]", v.name, v.driver))
+                .unwrap_or_else(|| "volumes".to_string()),
+        }
+    }
+
+    fn handle_command(&mut self, cmd: &str, tx: &mpsc::UnboundedSender<Action>) -> bool {
+        self.handle_command(cmd, tx)
+    }
+
+    fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
+        self.handle_key(key, tx);
+    }
+
+    fn update(&mut self, action: &Action, tx: &mpsc::UnboundedSender<Action>) {
+        self.update(action, tx);
+    }
+
+    fn render(&mut self, frame: &mut Frame, area: Rect) {
+        ui::render_docker(self, frame, area);
+    }
+
+    fn handle_click(
+        &mut self,
+        kind: u16,
+        a: u16,
+        b: u16,
+        double: bool,
+        tx: &mpsc::UnboundedSender<Action>,
+    ) {
+        self.handle_click_event(kind, a, b, double, tx);
+    }
+
+    fn focus_context(&self) -> Option<String> {
+        let mut parts = vec![self.sub_tab_key().to_string()];
+        if self.confirm_modal.is_some() {
+            parts.push("Confirm".to_string());
+        } else if !matches!(self.modal, DockerModal::None) {
+            parts.push("Modal".to_string());
+        } else if self.filter_mode || self.log_search_mode {
+            parts.push("Search".to_string());
+        } else {
+            parts.push(
+                match self.focus {
+                    FocusPane::List => "List",
+                    FocusPane::Detail => "Detail",
+                }
+                .to_string(),
+            );
+        }
+        Some(parts.join(" · "))
+    }
+
+    fn keybindings(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("C-hl", "Pane"),
+            ("s", "Start/Stop"),
+            ("x", "Remove"),
+            ("X", "Prune"),
+            ("y", "Copy file"),
+            ("N", "Run"),
+            ("o", "Compose"),
+            ("R", "Restart"),
+            ("P", "Pause"),
+            ("e/E", "Shell/Exec"),
+            ("S", "Stats"),
+            ("p", "Pull"),
+            ("/", "Search"),
+            ("j/k", "Move"),
+            ("c/i/n/v", "Cont/Img/Net/Vol"),
+            ("l/I", "Logs/Inspect"),
+            ("f", "Follow"),
+        ]
+    }
+}

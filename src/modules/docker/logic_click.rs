@@ -1,0 +1,143 @@
+use super::{click_kind::*, *};
+
+impl DockerModule {
+    pub(crate) fn handle_click_event(
+        &mut self,
+        kind: u16,
+        a: u16,
+        b: u16,
+        double: bool,
+        tx: &mpsc::UnboundedSender<Action>,
+    ) {
+        let _ = b;
+        let enter_key = || KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+        match kind {
+            SUB_TAB => {
+                if self.confirm_modal.is_some() || !matches!(self.modal, DockerModal::None) {
+                    return;
+                }
+                self.sub_tab = match a {
+                    1 => DockerSubTab::Images,
+                    2 => DockerSubTab::Networks,
+                    3 => DockerSubTab::Volumes,
+                    _ => DockerSubTab::Containers,
+                };
+                self.focus = FocusPane::List;
+                self.stop_container_streams();
+                match self.sub_tab {
+                    DockerSubTab::Containers => {
+                        if self.active_log_container.is_none() {
+                            self.on_container_selected(tx);
+                        }
+                    }
+                    DockerSubTab::Images => self.on_image_selected(tx),
+                    _ => self.move_selection(0, tx),
+                }
+            }
+            PANE => {
+                if self.confirm_modal.is_some() || !matches!(self.modal, DockerModal::None) {
+                    return;
+                }
+                self.focus = if a == 1 {
+                    FocusPane::Detail
+                } else {
+                    FocusPane::List
+                };
+            }
+            DETAIL_TAB => {
+                if self.confirm_modal.is_some() || !matches!(self.modal, DockerModal::None) {
+                    return;
+                }
+                self.focus = FocusPane::Detail;
+                self.detail_tab = match a {
+                    1 => DetailTab::Inspect,
+                    2 => DetailTab::Stats,
+                    _ => DetailTab::Logs,
+                };
+                if self.sub_tab == DockerSubTab::Containers
+                    && self.active_log_container.is_none()
+                    && !matches!(self.detail_tab, DetailTab::Inspect)
+                {
+                    self.on_container_selected(tx);
+                }
+            }
+            ROW => {
+                if self.confirm_modal.is_some()
+                    || !matches!(self.modal, DockerModal::None)
+                    || self.filter_mode
+                {
+                    return;
+                }
+                self.focus = FocusPane::List;
+                let idx = a as usize;
+                match self.sub_tab {
+                    DockerSubTab::Containers => {
+                        let len = self.filtered_containers().len();
+                        if len == 0 {
+                            return;
+                        }
+                        let row = idx.min(len - 1);
+                        self.container_table_state.select(Some(row));
+                        self.on_container_selected(tx);
+                        if double {
+                            self.detail_tab = DetailTab::Logs;
+                            self.focus = FocusPane::Detail;
+                            self.on_container_selected(tx);
+                        }
+                    }
+                    DockerSubTab::Images => {
+                        let len = self.filtered_images().len();
+                        if len == 0 {
+                            return;
+                        }
+                        let row = idx.min(len - 1);
+                        self.image_table_state.select(Some(row));
+                        self.on_image_selected(tx);
+                        if double {
+                            self.focus = FocusPane::Detail;
+                        }
+                    }
+                    DockerSubTab::Networks => {
+                        let len = self.filtered_networks().len();
+                        if len == 0 {
+                            return;
+                        }
+                        self.network_table_state.select(Some(idx.min(len - 1)));
+                    }
+                    DockerSubTab::Volumes => {
+                        let len = self.filtered_volumes().len();
+                        if len == 0 {
+                            return;
+                        }
+                        self.volume_table_state.select(Some(idx.min(len - 1)));
+                    }
+                }
+            }
+            CONFIRM => {
+                if self.confirm_modal.is_none() {
+                    return;
+                }
+                if a == 1 {
+                    self.execute_confirm(tx);
+                } else {
+                    self.confirm_modal = None;
+                }
+            }
+            INPUT => match a {
+                255 => {
+                    self.handle_modal_key(enter_key(), tx);
+                }
+                254 => {
+                    self.handle_modal_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), tx);
+                }
+                _ => {
+                    if let DockerModal::Run { focus, fields } = &mut self.modal {
+                        *focus = (a as usize).min(fields.len() - 1);
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+}

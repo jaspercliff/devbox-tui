@@ -1,0 +1,326 @@
+use super::*;
+
+impl DockerModule {
+    pub(super) fn handle_command(&mut self, cmd: &str, tx: &mpsc::UnboundedSender<Action>) -> bool {
+        if let Some(rest) = cmd.strip_prefix("pull") {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                self.sub_tab = DockerSubTab::Images;
+                self.modal = DockerModal::Pull {
+                    buffer: String::new(),
+                };
+            } else {
+                self.start_pull(arg.to_string(), tx);
+            }
+            return true;
+        }
+        if let Some(rest) = cmd.strip_prefix("exec") {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                if let Some(c) = self.selected_container() {
+                    if c.state.eq_ignore_ascii_case("running") {
+                        self.modal = DockerModal::Exec {
+                            buffer: String::new(),
+                        };
+                    } else {
+                        let _ = tx.send(Action::Notify {
+                            message: "Container must be running to exec".to_string(),
+                            is_error: true,
+                        });
+                    }
+                }
+            } else {
+                self.start_exec(arg.to_string(), tx);
+            }
+            return true;
+        }
+
+        if let Some(rest) = cmd.strip_prefix("cp") {
+            let arg = rest.trim();
+            if arg.is_empty() {
+                self.sub_tab = DockerSubTab::Containers;
+                self.modal = DockerModal::CopyFile {
+                    buffer: String::new(),
+                };
+            } else {
+                self.sub_tab = DockerSubTab::Containers;
+                self.start_copy_file(arg.to_string(), tx);
+            }
+            return true;
+        }
+
+        match cmd {
+            "r" | "refresh" => {
+                self.refresh_all(tx);
+                true
+            }
+            "networks" | "nets" => {
+                self.sub_tab = DockerSubTab::Networks;
+                self.focus = FocusPane::List;
+                self.stop_container_streams();
+                true
+            }
+            "volumes" | "vols" => {
+                self.sub_tab = DockerSubTab::Volumes;
+                self.focus = FocusPane::List;
+                self.stop_container_streams();
+                true
+            }
+            "compose" => {
+                self.sub_tab = DockerSubTab::Containers;
+                self.focus = FocusPane::List;
+                self.group_by_compose = !self.group_by_compose;
+                self.move_selection(0, tx);
+                true
+            }
+            "run" => {
+                self.sub_tab = DockerSubTab::Containers;
+                self.focus = FocusPane::List;
+                self.modal = DockerModal::Run {
+                    focus: 0,
+                    fields: Default::default(),
+                };
+                true
+            }
+            "prune" => {
+                self.confirm_modal = Some(match self.sub_tab {
+                    DockerSubTab::Containers => ConfirmTarget::PruneContainers,
+                    DockerSubTab::Images => ConfirmTarget::PruneImages,
+                    DockerSubTab::Networks => ConfirmTarget::PruneNetworks,
+                    DockerSubTab::Volumes => ConfirmTarget::PruneVolumes,
+                });
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl DockerModule {
+    pub(super) fn update(&mut self, action: &Action, tx: &mpsc::UnboundedSender<Action>) {
+        let Action::Docker(d_action) = action else {
+            return;
+        };
+
+        match d_action {
+            DockerAction::Connected(ok) => {
+                self.connected = *ok;
+            }
+            DockerAction::ContainersLoaded(Ok(items)) => {
+                let prev_id = self
+                    .selected_container()
+                    .map(|c| c.id.clone())
+                    .or_else(|| self.restore_container_id.take());
+                self.containers = items.clone();
+
+                let filtered = self.filtered_containers();
+                if filtered.is_empty() {
+                    self.container_table_state.select(None);
+                } else if let Some(pid) = prev_id {
+                    let pos = filtered.iter().position(|c| c.id == pid).unwrap_or(0);
+                    self.container_table_state.select(Some(pos));
+                } else {
+                    self.container_table_state.select(Some(0));
+                }
+                self.on_container_selected(tx);
+            }
+            DockerAction::ContainersLoaded(Err(err)) => {
+                let _ = tx.send(Action::Notify {
+                    message: format!("Docker error: {err}"),
+                    is_error: true,
+                });
+            }
+            DockerAction::ImagesLoaded(Ok(items)) => {
+                let prev_id = self.selected_image().map(|i| i.id.clone());
+                self.images = items.clone();
+                let filtered = self.filtered_images();
+                if filtered.is_empty() {
+                    self.image_table_state.select(None);
+                } else if let Some(pid) = prev_id {
+                    let pos = filtered.iter().position(|i| i.id == pid).unwrap_or(0);
+                    self.image_table_state.select(Some(pos));
+                } else if self.image_table_state.selected().is_none() {
+                    self.image_table_state.select(Some(0));
+                }
+                if self.sub_tab == DockerSubTab::Images {
+                    self.on_image_selected(tx);
+                }
+            }
+            DockerAction::ImagesLoaded(Err(_)) => {}
+            DockerAction::NetworksLoaded(Ok(items)) => {
+                let prev_id = self.selected_network().map(|n| n.id.clone());
+                self.networks = items.clone();
+                let filtered = self.filtered_networks();
+                if filtered.is_empty() {
+                    self.network_table_state.select(None);
+                } else if let Some(pid) = prev_id {
+                    let pos = filtered.iter().position(|n| n.id == pid).unwrap_or(0);
+                    self.network_table_state.select(Some(pos));
+                } else if self.network_table_state.selected().is_none() {
+                    self.network_table_state.select(Some(0));
+                }
+            }
+            DockerAction::NetworksLoaded(Err(_)) => {}
+            DockerAction::VolumesLoaded(Ok(items)) => {
+                let prev_name = self.selected_volume().map(|v| v.name.clone());
+                self.volumes = items.clone();
+                let filtered = self.filtered_volumes();
+                if filtered.is_empty() {
+                    self.volume_table_state.select(None);
+                } else if let Some(pname) = prev_name {
+                    let pos = filtered.iter().position(|v| v.name == pname).unwrap_or(0);
+                    self.volume_table_state.select(Some(pos));
+                } else if self.volume_table_state.selected().is_none() {
+                    self.volume_table_state.select(Some(0));
+                }
+            }
+            DockerAction::VolumesLoaded(Err(_)) => {}
+            DockerAction::DetailLoaded {
+                container_id,
+                result,
+            } => {
+                if self.active_log_container.as_deref() == Some(container_id.as_str())
+                    && let Ok(detail) = result
+                {
+                    self.inspect_detail = Some(detail.clone());
+                }
+            }
+            DockerAction::LogLine { container_id, line } => {
+                if self.active_log_container.as_deref() == Some(container_id.as_str()) {
+                    if self.logs.len() >= MAX_LOG_LINES {
+                        self.logs.pop_front();
+                        self.log_match_pos = None;
+                    }
+                    self.logs.push_back(line.clone());
+                }
+            }
+            DockerAction::LogStreamEnded {
+                container_id,
+                error: Some(err),
+            } => {
+                if self.active_log_container.as_deref() == Some(container_id.as_str()) {
+                    self.logs.push_back(format!("[stream ended: {err}]"));
+                }
+            }
+            DockerAction::LogStreamEnded { error: None, .. } => {}
+            DockerAction::OperationFinished { message, is_error } => {
+                self.pending_toggle = None;
+                let _ = tx.send(Action::Notify {
+                    message: message.clone(),
+                    is_error: *is_error,
+                });
+                if !is_error {
+                    self.stop_container_streams();
+                    self.refresh_all(tx);
+                }
+            }
+            DockerAction::StatsUpdated {
+                container_id,
+                result,
+            } => {
+                if self.active_log_container.as_deref() == Some(container_id.as_str()) {
+                    match result {
+                        Ok(stats) => {
+                            self.stats_error = None;
+                            self.cpu_history
+                                .push(stats.cpu_percent.clamp(0.0, 100.0).round() as u64);
+                            self.mem_history
+                                .push(stats.mem_percent.clamp(0.0, 100.0).round() as u64);
+                            if self.cpu_history.len() > 60 {
+                                self.cpu_history.remove(0);
+                            }
+                            if self.mem_history.len() > 60 {
+                                self.mem_history.remove(0);
+                            }
+                            self.stats = Some(stats.clone());
+                        }
+                        Err(err) => {
+                            self.stats_error = Some(err.clone());
+                        }
+                    }
+                }
+            }
+            DockerAction::ImageDetailLoaded { image_id, result } => {
+                if self.active_image_id.as_deref() == Some(image_id.as_str()) {
+                    match result {
+                        Ok(detail) => {
+                            self.image_detail = Some(detail.clone());
+                            self.image_detail_error = None;
+                        }
+                        Err(err) => {
+                            self.image_detail = None;
+                            self.image_detail_error = Some(err.clone());
+                        }
+                    }
+                }
+            }
+            DockerAction::PullProgress { image, status } => {
+                if self.pull_image.as_deref() == Some(image.as_str()) {
+                    self.pull_status = Some(format!("Pulling {image}: {status}"));
+                }
+            }
+            DockerAction::PullFinished { image, result } => {
+                if self.pull_image.as_deref() != Some(image.as_str()) {
+                    return;
+                }
+                self.pull_image = None;
+                self.pull_status = None;
+                self.pull_cancel = None;
+                match result {
+                    Ok(()) => {
+                        let _ = tx.send(Action::Notify {
+                            message: format!("Pulled image {image}"),
+                            is_error: false,
+                        });
+                        self.refresh_all(tx);
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Action::Notify {
+                            message: format!("Pull failed: {err}"),
+                            is_error: true,
+                        });
+                    }
+                }
+            }
+            DockerAction::ExecFinished {
+                container_id,
+                command,
+                result,
+            } => {
+                let matches_pending = self
+                    .pending_exec
+                    .as_ref()
+                    .is_some_and(|(id, cmd)| id == container_id && cmd == command);
+                if matches_pending {
+                    self.pending_exec = None;
+                }
+                if let DockerModal::ExecOutput {
+                    container: _,
+                    command: modal_cmd,
+                    output,
+                    running,
+                    is_error,
+                    ..
+                } = &mut self.modal
+                    && modal_cmd == command
+                {
+                    *running = false;
+                    match result {
+                        Ok(text) => {
+                            *output = if text.is_empty() {
+                                "(no output)".to_string()
+                            } else {
+                                text.clone()
+                            };
+                            *is_error = false;
+                        }
+                        Err(err) => {
+                            *output = err.clone();
+                            *is_error = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
