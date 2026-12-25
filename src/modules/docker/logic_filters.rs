@@ -2,10 +2,19 @@ use super::*;
 
 impl DockerModule {
     pub fn new(tx: &mpsc::UnboundedSender<Action>) -> Self {
-        let client = DockerClient::connect().ok();
+        let connections = discover_connections();
+        let active_connection = connections
+            .first()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| DEFAULT_CONTEXT_NAME.to_string());
+        let client = connections
+            .first()
+            .and_then(|spec| DockerClient::connect_to_sync(spec).ok());
         let mut module = Self {
             client,
             connected: false,
+            connections,
+            active_connection,
             sub_tab: DockerSubTab::Containers,
             detail_tab: DetailTab::Logs,
             focus: FocusPane::List,
@@ -17,6 +26,12 @@ impl DockerModule {
             network_table_state: TableState::default(),
             volumes: Vec::new(),
             volume_table_state: TableState::default(),
+            compose_table_state: TableState::default(),
+            compose_logs: VecDeque::with_capacity(MAX_COMPOSE_LOG_LINES),
+            compose_log_scroll: 0,
+            compose_log_follow: true,
+            active_compose_project: None,
+            compose_log_cancel: None,
             group_by_compose: false,
             filter_mode: false,
             filter_text: String::new(),
@@ -41,6 +56,8 @@ impl DockerModule {
             log_search: String::new(),
             log_search_mode: false,
             log_match_pos: None,
+            file_browser: None,
+            file_browser_request: 0,
             modal: DockerModal::None,
             pending_exec: None,
             confirm_modal: None,
@@ -48,6 +65,7 @@ impl DockerModule {
             pending_ctrl_w: false,
             pending_toggle: None,
             restore_container_id: None,
+            restore_connection: None,
         };
 
         module.refresh_all(tx);
@@ -60,6 +78,7 @@ impl DockerModule {
         container_id: Option<String>,
         sub_tab: Option<&str>,
         group_compose: bool,
+        connection: Option<&str>,
     ) {
         self.restore_container_id = container_id;
         self.group_by_compose = group_compose;
@@ -68,8 +87,16 @@ impl DockerModule {
                 "images" => DockerSubTab::Images,
                 "networks" => DockerSubTab::Networks,
                 "volumes" => DockerSubTab::Volumes,
+                "compose" => DockerSubTab::Compose,
                 _ => DockerSubTab::Containers,
             };
+        }
+        if let Some(name) = connection
+            && let Some(spec) = find_connection(&self.connections, name)
+        {
+            self.restore_connection = Some(name.to_string());
+            self.active_connection = name.to_string();
+            self.client = DockerClient::connect_to_sync(&spec).ok();
         }
     }
 
@@ -83,7 +110,29 @@ impl DockerModule {
             DockerSubTab::Images => "images",
             DockerSubTab::Networks => "networks",
             DockerSubTab::Volumes => "volumes",
+            DockerSubTab::Compose => "compose",
         }
+    }
+
+    pub fn compose_projects(&self) -> Vec<ComposeProject> {
+        let mut projects = discover_compose_projects(&self.containers);
+        let q = self.filter_text.trim().to_lowercase();
+        if !q.is_empty() {
+            projects.retain(|p| {
+                p.name.to_lowercase().contains(&q)
+                    || p.services.iter().any(|s| s.to_lowercase().contains(&q))
+                    || p.containers
+                        .iter()
+                        .any(|c| c.name.to_lowercase().contains(&q))
+            });
+        }
+        projects
+    }
+
+    pub fn selected_compose_project(&self) -> Option<ComposeProject> {
+        let list = self.compose_projects();
+        let idx = self.compose_table_state.selected()?;
+        list.get(idx).cloned()
     }
 
     pub fn filtered_containers(&self) -> Vec<&ContainerItem> {

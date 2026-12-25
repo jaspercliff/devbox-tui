@@ -2,7 +2,10 @@ pub mod client;
 mod input;
 mod keys;
 mod logic_actions;
+mod logic_backend;
+mod logic_browser;
 mod logic_click;
+mod logic_compose;
 mod logic_filters;
 mod state;
 mod ui;
@@ -18,6 +21,16 @@ pub(super) mod click_kind {
     pub const DETAIL_TAB: u16 = 4; // a = DetailTab index
     pub const CONFIRM: u16 = 5; // a = 1 confirm, 0 cancel
     pub const INPUT: u16 = 6; // a = 255 submit, otherwise focus Run form field
+    pub const FILE_ROW: u16 = 7; // a = visible file browser row index
+    pub const BACKEND_ROW: u16 = 8; // a = connection index
+    pub const MODAL_ACTION: u16 = 9; // a = 0 close, 1 copy, 2 up, 3 down, 4 restart, 5 logs, 6 goto
+    pub const MODAL_CLOSE: u16 = 0;
+    pub const MODAL_COPY: u16 = 1;
+    pub const MODAL_UP: u16 = 2;
+    pub const MODAL_DOWN: u16 = 3;
+    pub const MODAL_RESTART: u16 = 4;
+    pub const MODAL_LOGS: u16 = 5;
+    pub const MODAL_GOTO: u16 = 6;
 }
 
 use std::collections::VecDeque;
@@ -30,10 +43,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     action::{Action, DockerAction},
     modules::Module,
-    modules::docker::client::{
-        ContainerDetail, ContainerItem, ContainerStats, DockerClient, ImageDetail, ImageItem,
-        NetworkItem, VolumeItem, format_bytes_adaptive,
-    },
+    modules::docker::client::*,
     modules::utils::tools::copy_to_clipboard,
     theme::VimMode,
 };
@@ -57,12 +67,17 @@ impl Module for DockerModule {
             self.modal,
             DockerModal::Pull { .. }
                 | DockerModal::Exec { .. }
-                | DockerModal::CopyFile { .. }
+                | DockerModal::FileBrowserPath { .. }
                 | DockerModal::Run { .. }
         ) {
             VimMode::Insert
-        } else if matches!(self.modal, DockerModal::ExecOutput { .. })
-            || self.confirm_modal.is_some()
+        } else if matches!(
+            self.modal,
+            DockerModal::ExecOutput { .. }
+                | DockerModal::ComposeOutput { .. }
+                | DockerModal::FileBrowser
+                | DockerModal::BackendSelector { .. }
+        ) || self.confirm_modal.is_some()
         {
             VimMode::Command
         } else {
@@ -88,6 +103,10 @@ impl Module for DockerModule {
                 .selected_volume()
                 .map(|v| format!("{} [{}]", v.name, v.driver))
                 .unwrap_or_else(|| "volumes".to_string()),
+            DockerSubTab::Compose => self
+                .selected_compose_project()
+                .map(|p| format!("{} [{}/{}]", p.name, p.running_count(), p.containers.len()))
+                .unwrap_or_else(|| "compose projects".to_string()),
         }
     }
 
@@ -144,9 +163,11 @@ impl Module for DockerModule {
             ("s", "Start/Stop"),
             ("x", "Remove"),
             ("X", "Prune"),
-            ("y", "Copy file"),
+            ("y", "Files"),
+            ("m", "Compose"),
+            ("u/d/R/l", "C-up/down/restart/logs"),
             ("N", "Run"),
-            ("o", "Compose"),
+            ("o", "Group"),
             ("R", "Restart"),
             ("P", "Pause"),
             ("e/E", "Shell/Exec"),
@@ -157,6 +178,7 @@ impl Module for DockerModule {
             ("c/i/n/v", "Cont/Img/Net/Vol"),
             ("l/I", "Logs/Inspect"),
             ("f", "Follow"),
+            ("B", "Context"),
         ]
     }
 }

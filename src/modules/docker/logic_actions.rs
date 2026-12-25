@@ -3,7 +3,33 @@ use super::*;
 impl DockerModule {
     pub(super) fn refresh_all(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         if self.client.is_none() {
-            self.client = DockerClient::connect().ok();
+            let spec =
+                find_connection(&self.connections, &self.active_connection).unwrap_or_default();
+            if spec
+                .host
+                .as_deref()
+                .is_some_and(|host| host.starts_with(SCHEME_SSH))
+            {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    match DockerClient::connect_to(&spec).await {
+                        Ok(client) => {
+                            let _ = tx.send(Action::Docker(DockerAction::ConnectionChanged {
+                                name: spec.name.clone(),
+                                result: Ok(client),
+                            }));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Action::Notify {
+                                message: format!("Connection to {} failed: {e}", spec.name),
+                                is_error: true,
+                            });
+                        }
+                    }
+                });
+                return;
+            }
+            self.client = DockerClient::connect_to_sync(&spec).ok();
         }
         let Some(client) = self.client.clone() else {
             self.connected = false;
@@ -379,6 +405,9 @@ impl DockerModule {
                 let next = (current + delta).clamp(0, len as isize - 1) as usize;
                 self.volume_table_state.select(Some(next));
             }
+            DockerSubTab::Compose => {
+                self.move_compose_selection(delta, tx);
+            }
         }
     }
 
@@ -525,6 +554,23 @@ impl DockerModule {
                         }));
                     }
                 },
+                ConfirmTarget::ComposeDown { project } => {
+                    let name = project.name.clone();
+                    match client.run_compose(&project, ComposeAction::Down).await {
+                        Ok(_) => {
+                            let _ = tx.send(Action::Docker(DockerAction::OperationFinished {
+                                message: format!("Stopped compose project {name}"),
+                                is_error: false,
+                            }));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Action::Docker(DockerAction::OperationFinished {
+                                message: format!("Compose down failed: {e}"),
+                                is_error: true,
+                            }));
+                        }
+                    }
+                }
                 ConfirmTarget::Volume { name } => match client.remove_volume(&name).await {
                     Ok(()) => {
                         let _ = tx.send(Action::Docker(DockerAction::OperationFinished {

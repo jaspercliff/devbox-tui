@@ -179,6 +179,88 @@ pub(super) fn render_containers_table(module: &mut DockerModule, frame: &mut Fra
     frame.render_stateful_widget(table, area, &mut module.container_table_state);
 }
 
+pub(super) fn render_compose_projects_table(
+    module: &mut DockerModule,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let active = module.focus == FocusPane::List;
+    let filtered = module.compose_projects();
+    register_table_hits(area, filtered.len());
+    let rows: Vec<Row> = filtered
+        .iter()
+        .map(|p| {
+            let running = p.running_count();
+            let state = if running == p.containers.len() && running > 0 {
+                ("●", theme::green())
+            } else if running > 0 {
+                ("◐", theme::yellow())
+            } else {
+                ("○", theme::red())
+            };
+            Row::new(vec![
+                Cell::from(Span::styled(
+                    format!("{} {}", state.0, p.name),
+                    Style::default().fg(state.1).add_modifier(Modifier::BOLD),
+                )),
+                Cell::from(Span::styled(
+                    format!("{running}/{}", p.containers.len()),
+                    Style::default().fg(theme::fg()),
+                )),
+                Cell::from(Span::styled(
+                    if p.services.is_empty() {
+                        "-".to_string()
+                    } else {
+                        p.services.join(", ")
+                    },
+                    Style::default().fg(theme::cyan()),
+                )),
+                Cell::from(Span::styled(
+                    p.working_dir
+                        .as_ref()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                    Style::default().fg(theme::fg_muted()),
+                )),
+            ])
+        })
+        .collect();
+
+    let block = theme::panel_block(active).title(panel_title(
+        "▦",
+        "Compose Projects",
+        theme::cyan(),
+        filtered.len(),
+        Some("u/d/R/l"),
+    ));
+
+    if filtered.is_empty() {
+        let p = Paragraph::new(
+            "No compose projects found (requires com.docker.compose.project label).",
+        )
+        .style(Style::default().fg(theme::fg_muted()))
+        .block(block);
+        module.compose_table_state.select(None);
+        frame.render_widget(p, area);
+        return;
+    }
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Fill(2),
+            Constraint::Length(7),
+            Constraint::Fill(2),
+            Constraint::Fill(2),
+        ],
+    )
+    .header(table_header(vec!["Project", "Up", "Services", "Workdir"]))
+    .block(block)
+    .row_highlight_style(theme::highlight_row_style());
+
+    frame.render_stateful_widget(table, area, &mut module.compose_table_state);
+}
+
 pub(super) fn render_images_table(module: &mut DockerModule, frame: &mut Frame, area: Rect) {
     let active = module.focus == FocusPane::List;
 

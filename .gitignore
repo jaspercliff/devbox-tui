@@ -4,3 +4,4 @@
 *.swo
 *.log
 .workbuddy-ai/
+.workbuddy/

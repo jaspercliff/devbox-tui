@@ -67,7 +67,7 @@ cargo run --release             # 本地运行
 
 CI（`.github/workflows/ci.yml`）会在每个 push / PR 上执行 Clippy（`-D warnings`）和全部测试，请确保本地同样通过。
 
-更多使用说明与模块细节见 [README.md](README.md)、[docs/keybindings.md](docs/keybindings.md)、[docs/http-guide.md](docs/http-guide.md) 和 [docs/architecture.md](docs/architecture.md)。
+更多使用说明与模块细节见 [README.md](README.md) 与 [docs/](docs/README.md)（含 [键位与命令手册](docs/keybindings.md)、[HTTP 进阶指南](docs/http-guide.md)、[架构说明](docs/architecture.md)）。
 
 ## 代码结构
 
@@ -93,7 +93,7 @@ src/
 - 每个模块实现 `src/modules/mod.rs` 中的 `Module` trait（`handle_key` / `handle_mouse` / `handle_click` 等）。
 - 网络、Docker API、Git CLI 与端口扫描放在后台异步任务中执行，通过 `Action` 通道回传，保持 UI 渲染线程不阻塞。
 - 持久化数据统一使用 `storage.rs` 的原子写入工具。
-- 新增交互请同步更新 `README.md`、`docs/keybindings.md` 以及上下文帮助内容。
+- 新增交互请同步更新对应的 `docs/modules/*.md`、`docs/keybindings.md` 以及上下文帮助内容。
 
 ## 提交规范
 

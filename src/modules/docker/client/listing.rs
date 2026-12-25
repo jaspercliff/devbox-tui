@@ -1,11 +1,6 @@
 use super::*;
 
 impl DockerClient {
-    pub fn connect() -> Result<Self> {
-        let inner = Docker::connect_with_local_defaults()?;
-        Ok(Self { inner })
-    }
-
     pub async fn ping(&self) -> Result<()> {
         self.inner.ping().await?;
         Ok(())
@@ -49,11 +44,19 @@ impl DockerClient {
 
                 let labels = c.labels.unwrap_or_default();
                 let compose_project = labels
-                    .get("com.docker.compose.project")
+                    .get(LABEL_COMPOSE_PROJECT)
                     .filter(|v| !v.is_empty())
                     .cloned();
                 let compose_service = labels
-                    .get("com.docker.compose.service")
+                    .get(LABEL_COMPOSE_SERVICE)
+                    .filter(|v| !v.is_empty())
+                    .cloned();
+                let compose_working_dir = labels
+                    .get(LABEL_COMPOSE_WORKING_DIR)
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from);
+                let compose_config_files = labels
+                    .get(LABEL_COMPOSE_CONFIG_FILES)
                     .filter(|v| !v.is_empty())
                     .cloned();
 
@@ -67,6 +70,8 @@ impl DockerClient {
                     ports,
                     compose_project,
                     compose_service,
+                    compose_working_dir,
+                    compose_config_files,
                 }
             })
             .collect();

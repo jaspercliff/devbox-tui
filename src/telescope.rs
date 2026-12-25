@@ -45,8 +45,11 @@ impl TelescopeState {
         self.active = true;
         self.query.clear();
         self.entries = entries;
-        self.list_state
-            .select(if self.entries.is_empty() { None } else { Some(0) });
+        self.list_state.select(if self.entries.is_empty() {
+            None
+        } else {
+            Some(0)
+        });
     }
 
     pub fn close(&mut self) {

@@ -1,5 +1,7 @@
 use super::*;
 
+const CONTAINER_STATE_RUNNING: &str = "running";
+
 impl DockerModule {
     pub(super) fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
         // Confirm modal handling
@@ -16,7 +18,7 @@ impl DockerModule {
             return;
         }
 
-        // Pull / Exec / Exec-output modal handling
+        // Pull / Exec / File browser / Compose output / Backend selector modal handling
         if self.handle_modal_key(key, tx) {
             return;
         }
@@ -112,8 +114,14 @@ impl DockerModule {
                     if self.focus == FocusPane::Detail {
                         match self.detail_tab {
                             DetailTab::Logs => {
-                                self.auto_follow = false;
-                                self.log_scroll = self.log_scroll.saturating_add(12);
+                                if self.sub_tab == DockerSubTab::Compose {
+                                    self.compose_log_follow = false;
+                                    self.compose_log_scroll =
+                                        self.compose_log_scroll.saturating_add(12);
+                                } else {
+                                    self.auto_follow = false;
+                                    self.log_scroll = self.log_scroll.saturating_add(12);
+                                }
                             }
                             DetailTab::Inspect => {
                                 self.inspect_scroll = self.inspect_scroll.saturating_add(12);
@@ -129,8 +137,14 @@ impl DockerModule {
                     if self.focus == FocusPane::Detail {
                         match self.detail_tab {
                             DetailTab::Logs => {
-                                self.auto_follow = false;
-                                self.log_scroll = self.log_scroll.saturating_sub(12);
+                                if self.sub_tab == DockerSubTab::Compose {
+                                    self.compose_log_follow = false;
+                                    self.compose_log_scroll =
+                                        self.compose_log_scroll.saturating_sub(12);
+                                } else {
+                                    self.auto_follow = false;
+                                    self.log_scroll = self.log_scroll.saturating_sub(12);
+                                }
                             }
                             DetailTab::Inspect => {
                                 self.inspect_scroll = self.inspect_scroll.saturating_sub(12);
@@ -153,8 +167,13 @@ impl DockerModule {
                 if self.focus == FocusPane::Detail {
                     match self.detail_tab {
                         DetailTab::Logs => {
-                            self.auto_follow = false;
-                            self.log_scroll = 0;
+                            if self.sub_tab == DockerSubTab::Compose {
+                                self.compose_log_follow = false;
+                                self.compose_log_scroll = 0;
+                            } else {
+                                self.auto_follow = false;
+                                self.log_scroll = 0;
+                            }
                         }
                         DetailTab::Inspect => {
                             self.inspect_scroll = 0;
@@ -176,7 +195,11 @@ impl DockerModule {
                 if self.focus == FocusPane::Detail {
                     match self.detail_tab {
                         DetailTab::Logs => {
-                            self.auto_follow = true;
+                            if self.sub_tab == DockerSubTab::Compose {
+                                self.compose_log_follow = true;
+                            } else {
+                                self.auto_follow = true;
+                            }
                         }
                         DetailTab::Inspect => {
                             self.inspect_scroll = self.inspect_scroll.saturating_add(500);
@@ -200,6 +223,12 @@ impl DockerModule {
                     self.on_container_selected(tx);
                 }
             }
+            KeyCode::Char('m') => {
+                self.open_compose_tab(tx);
+            }
+            KeyCode::Char('B') => {
+                self.open_backend_selector();
+            }
             KeyCode::Char('i') => {
                 if self.focus == FocusPane::Detail {
                     self.detail_tab = DetailTab::Inspect;
@@ -210,12 +239,16 @@ impl DockerModule {
                 }
             }
             KeyCode::Char('l') => {
-                self.detail_tab = DetailTab::Logs;
-                if self.sub_tab == DockerSubTab::Containers
-                    && self.focus == FocusPane::Detail
-                    && self.active_log_container.is_none()
-                {
-                    self.on_container_selected(tx);
+                if self.sub_tab == DockerSubTab::Compose {
+                    self.start_compose_action(ComposeAction::Logs, tx);
+                } else {
+                    self.detail_tab = DetailTab::Logs;
+                    if self.sub_tab == DockerSubTab::Containers
+                        && self.focus == FocusPane::Detail
+                        && self.active_log_container.is_none()
+                    {
+                        self.on_container_selected(tx);
+                    }
                 }
             }
             KeyCode::Char('I') => {
@@ -295,11 +328,16 @@ impl DockerModule {
             KeyCode::Char('y')
                 if self.sub_tab == DockerSubTab::Containers && self.focus == FocusPane::List =>
             {
-                if self.selected_container().is_some() {
-                    self.modal = DockerModal::CopyFile {
-                        buffer: String::new(),
-                    };
-                }
+                self.open_file_browser(CONTAINER_ROOT.to_string(), tx);
+            }
+            KeyCode::Char('u') if self.sub_tab == DockerSubTab::Compose => {
+                self.start_compose_action(ComposeAction::Up, tx);
+            }
+            KeyCode::Char('d') if self.sub_tab == DockerSubTab::Compose => {
+                self.confirm_compose_down(tx);
+            }
+            KeyCode::Char('R') if self.sub_tab == DockerSubTab::Compose => {
+                self.start_compose_action(ComposeAction::Restart, tx);
             }
             KeyCode::Char('X') if self.focus == FocusPane::List => {
                 self.confirm_modal = Some(match self.sub_tab {
@@ -307,6 +345,7 @@ impl DockerModule {
                     DockerSubTab::Images => ConfirmTarget::PruneImages,
                     DockerSubTab::Networks => ConfirmTarget::PruneNetworks,
                     DockerSubTab::Volumes => ConfirmTarget::PruneVolumes,
+                    DockerSubTab::Compose => ConfirmTarget::PruneContainers,
                 });
             }
             KeyCode::Esc if !self.filter_text.is_empty() => {
@@ -321,14 +360,21 @@ impl DockerModule {
                 if self.focus == FocusPane::Detail {
                     match self.detail_tab {
                         DetailTab::Logs => {
-                            self.auto_follow = false;
-                            self.log_scroll = self.log_scroll.saturating_add(3);
+                            if self.sub_tab == DockerSubTab::Compose {
+                                self.compose_log_follow = false;
+                                self.compose_log_scroll = self.compose_log_scroll.saturating_add(3);
+                            } else {
+                                self.auto_follow = false;
+                                self.log_scroll = self.log_scroll.saturating_add(3);
+                            }
                         }
                         DetailTab::Inspect => {
                             self.inspect_scroll = self.inspect_scroll.saturating_add(2);
                         }
                         DetailTab::Stats => {}
                     }
+                } else if self.sub_tab == DockerSubTab::Compose {
+                    self.move_compose_selection(1, tx);
                 } else {
                     self.move_selection(1, tx);
                 }
@@ -337,14 +383,21 @@ impl DockerModule {
                 if self.focus == FocusPane::Detail {
                     match self.detail_tab {
                         DetailTab::Logs => {
-                            self.auto_follow = false;
-                            self.log_scroll = self.log_scroll.saturating_sub(3);
+                            if self.sub_tab == DockerSubTab::Compose {
+                                self.compose_log_follow = false;
+                                self.compose_log_scroll = self.compose_log_scroll.saturating_sub(3);
+                            } else {
+                                self.auto_follow = false;
+                                self.log_scroll = self.log_scroll.saturating_sub(3);
+                            }
                         }
                         DetailTab::Inspect => {
                             self.inspect_scroll = self.inspect_scroll.saturating_sub(2);
                         }
                         DetailTab::Stats => {}
                     }
+                } else if self.sub_tab == DockerSubTab::Compose {
+                    self.move_compose_selection(-1, tx);
                 } else {
                     self.move_selection(-1, tx);
                 }
@@ -357,10 +410,17 @@ impl DockerModule {
             }
             KeyCode::Char('e') if self.sub_tab == DockerSubTab::Containers => {
                 if let Some(c) = self.selected_container() {
-                    if c.state.eq_ignore_ascii_case("running") {
+                    if c.state.eq_ignore_ascii_case(CONTAINER_STATE_RUNNING) {
+                        let spec = self
+                            .client
+                            .as_ref()
+                            .map(|c| c.spec().clone())
+                            .unwrap_or_default();
                         let _ = tx.send(Action::ExecShell {
                             container_id: c.id.clone(),
                             container_name: c.name.clone(),
+                            cli: spec.kind.cli().to_string(),
+                            env: spec.cli_env(),
                         });
                     } else {
                         let _ = tx.send(Action::Notify {
@@ -402,16 +462,23 @@ impl DockerModule {
                         });
                     }
                 }
+                DockerSubTab::Compose => {
+                    self.confirm_compose_down(tx);
+                }
             },
             KeyCode::Char('f') => {
-                self.auto_follow = !self.auto_follow;
+                if self.sub_tab == DockerSubTab::Compose {
+                    self.compose_log_follow = !self.compose_log_follow;
+                } else {
+                    self.auto_follow = !self.auto_follow;
+                }
             }
             KeyCode::Char('P') if self.sub_tab == DockerSubTab::Containers => {
                 self.toggle_pause(tx);
             }
             KeyCode::Char('E') if self.sub_tab == DockerSubTab::Containers => {
                 if let Some(c) = self.selected_container() {
-                    if c.state.eq_ignore_ascii_case("running") {
+                    if c.state.eq_ignore_ascii_case(CONTAINER_STATE_RUNNING) {
                         self.modal = DockerModal::Exec {
                             buffer: String::new(),
                         };
@@ -429,11 +496,32 @@ impl DockerModule {
                 };
             }
             KeyCode::Char('C') => {
-                self.logs.clear();
-                self.log_scroll = 0;
-                self.log_match_pos = None;
+                if self.sub_tab == DockerSubTab::Compose {
+                    self.compose_logs.clear();
+                    self.compose_log_scroll = 0;
+                } else {
+                    self.logs.clear();
+                    self.log_scroll = 0;
+                    self.log_match_pos = None;
+                }
             }
             _ => {}
         }
+    }
+
+    pub(super) fn move_compose_selection(
+        &mut self,
+        delta: isize,
+        tx: &mpsc::UnboundedSender<Action>,
+    ) {
+        let len = self.compose_projects().len();
+        if len == 0 {
+            self.compose_table_state.select(None);
+            return;
+        }
+        let current = self.compose_table_state.selected().unwrap_or(0) as isize;
+        let next = (current + delta).clamp(0, len as isize - 1) as usize;
+        self.compose_table_state.select(Some(next));
+        self.on_compose_project_selected(tx);
     }
 }

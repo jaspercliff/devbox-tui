@@ -20,6 +20,8 @@ pub enum Action {
     ExecShell {
         container_id: String,
         container_name: String,
+        cli: String,
+        env: Vec<(String, String)>,
     },
     Docker(DockerAction),
     Http(HttpAction),
@@ -38,6 +40,24 @@ pub enum GitAction {
     SnapshotLoaded(Result<GitSnapshot, String>),
     DetailLoaded(Result<String, String>),
     OperationFinished(Result<String, String>),
+    HunkDiffLoaded {
+        path: String,
+        staged: bool,
+        result: Result<Vec<crate::modules::git::hunk::DiffFile>, String>,
+    },
+    BlameLoaded {
+        path: String,
+        result: Result<Vec<crate::modules::git::blame::BlameLine>, String>,
+    },
+    RebaseTodoLoaded(
+        Result<
+            (
+                Option<String>,
+                Vec<crate::modules::git::rebase::RebaseTodoItem>,
+            ),
+            String,
+        >,
+    ),
 }
 
 #[derive(Debug, Clone)]
@@ -91,5 +111,29 @@ pub enum DockerAction {
         container_id: String,
         command: String,
         result: Result<String, String>,
+    },
+    /// Container file browser directory listing result.
+    FileListLoaded {
+        request_id: u64,
+        result: Result<Vec<crate::modules::docker::client::ContainerFileEntry>, String>,
+    },
+    /// Compose project log line.
+    ComposeLogLine {
+        project: String,
+        line: String,
+    },
+    ComposeLogEnded {
+        project: String,
+        error: Option<String>,
+    },
+    ComposeOperationFinished {
+        project: String,
+        action: crate::modules::docker::client::ComposeAction,
+        result: Result<String, String>,
+    },
+    /// Active connection switched.
+    ConnectionChanged {
+        name: String,
+        result: Result<crate::modules::docker::client::DockerClient, String>,
     },
 }

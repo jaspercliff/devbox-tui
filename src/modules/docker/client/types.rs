@@ -1,9 +1,10 @@
-pub(crate) use std::collections::HashMap;
+pub(crate) use std::collections::{HashMap, HashSet};
 pub(crate) use std::path::{Path, PathBuf};
+pub(crate) use std::sync::Arc;
 
 pub(crate) use anyhow::Result;
 pub(crate) use bollard::{
-    Docker,
+    API_DEFAULT_VERSION, Docker,
     container::{
         Config, CreateContainerOptions, DownloadFromContainerOptions, ListContainersOptions,
         LogsOptions, PruneContainersOptions, RemoveContainerOptions, RestartContainerOptions,
@@ -20,6 +21,7 @@ pub(crate) use futures_util::StreamExt;
 pub(crate) use tokio::sync::mpsc;
 pub(crate) use tokio_util::sync::CancellationToken;
 
+use super::backend::{ConnectionSpec, SshTunnelGuard};
 use super::helpers::compute_cpu_percent;
 pub(crate) use crate::action::{Action, DockerAction};
 
@@ -35,6 +37,38 @@ pub struct ContainerItem {
     /// `com.docker.compose.project` label, if the container belongs to a compose project.
     pub compose_project: Option<String>,
     pub compose_service: Option<String>,
+    /// `com.docker.compose.project.working_dir` label (directory of compose.yaml).
+    pub compose_working_dir: Option<PathBuf>,
+    /// `com.docker.compose.project.config_files` label.
+    pub compose_config_files: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ComposeProject {
+    pub name: String,
+    pub working_dir: Option<PathBuf>,
+    pub config_files: Vec<PathBuf>,
+    pub containers: Vec<ContainerItem>,
+    pub services: Vec<String>,
+}
+
+impl ComposeProject {
+    pub fn running_count(&self) -> usize {
+        self.containers
+            .iter()
+            .filter(|c| c.state.eq_ignore_ascii_case("running"))
+            .count()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerFileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub link_target: Option<String>,
+    pub size: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -166,4 +200,16 @@ pub struct ImageDetail {
 #[derive(Clone)]
 pub struct DockerClient {
     pub(super) inner: Docker,
+    pub(super) spec: ConnectionSpec,
+    pub(super) ssh_guard: Option<Arc<SshTunnelGuard>>,
+}
+
+impl std::fmt::Debug for DockerClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DockerClient")
+            .field("connection", &self.spec.name)
+            .field("host", &self.spec.host)
+            .field("ssh_tunnel", &self.ssh_guard.is_some())
+            .finish()
+    }
 }

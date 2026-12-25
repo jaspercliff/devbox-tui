@@ -47,6 +47,11 @@ pub struct Config {
     /// repository is detected from the current directory. Defaults to a
     /// subdirectory of the system temp directory.
     pub http_work_dir: Option<String>,
+    /// Check GitHub Releases for a newer version in the background on startup.
+    pub check_updates: bool,
+    /// Minimum interval (hours) between background update checks. The last
+    /// result is cached in `~/.devbox-tui/update_check.json`.
+    pub update_check_interval_hours: u64,
 }
 
 impl Default for Config {
@@ -59,6 +64,8 @@ impl Default for Config {
             reminder_check_secs: 1,
             session_save_secs: 5,
             http_work_dir: None,
+            check_updates: true,
+            update_check_interval_hours: 24,
         }
     }
 }
@@ -110,6 +117,16 @@ impl Config {
         {
             self.http_work_dir = Some(value);
         }
+        if let Ok(value) = std::env::var("DEVBOX_TUI_CHECK_UPDATES") {
+            match value.trim().to_ascii_lowercase().as_str() {
+                "0" | "false" | "no" | "off" => self.check_updates = false,
+                "1" | "true" | "yes" | "on" => self.check_updates = true,
+                _ => {}
+            }
+        }
+        if let Some(v) = env_u64("DEVBOX_TUI_UPDATE_CHECK_INTERVAL_HOURS") {
+            self.update_check_interval_hours = v;
+        }
     }
 
     fn clamp(&mut self) {
@@ -118,6 +135,7 @@ impl Config {
         self.auto_archive_check_secs = self.auto_archive_check_secs.clamp(1, 86_400);
         self.reminder_check_secs = self.reminder_check_secs.clamp(1, 3600);
         self.session_save_secs = self.session_save_secs.clamp(1, 3600);
+        self.update_check_interval_hours = self.update_check_interval_hours.clamp(1, 8760);
     }
 }
 
@@ -163,8 +181,11 @@ mod tests {
         assert_eq!(default.auto_archive_days, 7);
         assert_eq!(default.reminder_check_secs, 1);
 
+        assert!(default.check_updates);
+        assert_eq!(default.update_check_interval_hours, 24);
+
         let cfg = Config::from_json(
-            r#"{"theme":"light","tick_ms":100,"auto_archive_days":14,"session_save_secs":10,"http_work_dir":"/tmp/my-http"}"#,
+            r#"{"theme":"light","tick_ms":100,"auto_archive_days":14,"session_save_secs":10,"http_work_dir":"/tmp/my-http","check_updates":false,"update_check_interval_hours":6}"#,
         )
         .unwrap();
         assert_eq!(cfg.theme, Theme::Light);
@@ -173,6 +194,8 @@ mod tests {
         assert_eq!(cfg.session_save_secs, 10);
         assert_eq!(cfg.reminder_check_secs, 1);
         assert_eq!(cfg.http_work_dir.as_deref(), Some("/tmp/my-http"));
+        assert!(!cfg.check_updates);
+        assert_eq!(cfg.update_check_interval_hours, 6);
     }
 
     #[test]

@@ -4,20 +4,26 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{
-        Block, BorderType, Borders, Cell, Clear, Gauge, Paragraph, Row, Sparkline, Table, Wrap,
+        Block, BorderType, Borders, Cell, Clear, Gauge, Paragraph, Row, Sparkline, Table,
+        TableState, Wrap,
     },
 };
 
-use super::{ConfirmTarget, DetailTab, DockerModal, DockerModule, DockerSubTab, FocusPane};
 use super::click_kind::*;
+use super::{
+    ConfirmTarget, ConnectionSpec, DetailTab, DockerModal, DockerModule, DockerSubTab,
+    FileBrowserState, FocusPane,
+};
 use crate::click::{self, Click};
 use crate::{modules::docker::client::format_bytes_adaptive, theme};
+mod compose;
 mod detail;
 mod modals;
 mod tables;
 #[cfg(test)]
 mod tests;
 
+use compose::*;
 use detail::*;
 use modals::*;
 use tables::*;
@@ -52,6 +58,14 @@ pub fn render_docker(module: &mut DockerModule, frame: &mut Frame, area: Rect) {
         }
         DockerSubTab::Networks => render_networks_table(module, frame, chunks[1]),
         DockerSubTab::Volumes => render_volumes_table(module, frame, chunks[1]),
+        DockerSubTab::Compose => {
+            let body_chunks = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+                .split(chunks[1]);
+            render_compose_projects_table(module, frame, body_chunks[0]);
+            render_compose_detail(module, frame, body_chunks[1]);
+        }
     }
 
     if let Some(target) = &module.confirm_modal {
@@ -97,6 +111,7 @@ pub(super) fn render_sub_header(module: &DockerModule, frame: &mut Frame, area: 
         format!("Images {}", module.images.len()).len(),
         format!("Networks {}", module.networks.len()).len(),
         format!("Volumes {}", module.volumes.len()).len(),
+        format!("Compose {}", module.compose_projects().len()).len(),
     ]
     .into_iter()
     .enumerate()
@@ -136,9 +151,22 @@ pub(super) fn render_sub_header(module: &DockerModule, frame: &mut Frame, area: 
             format!("Volumes {}", module.volumes.len()),
             module.sub_tab == DockerSubTab::Volumes,
         ),
+        Span::raw(" "),
+        header_pill(
+            format!("Compose {}", module.compose_projects().len()),
+            module.sub_tab == DockerSubTab::Compose,
+        ),
         sep.clone(),
         status_span,
     ];
+
+    spans.push(sep.clone());
+    spans.push(Span::styled(
+        format!(" ◈ {} ", module.active_connection),
+        Style::default()
+            .fg(theme::magenta())
+            .add_modifier(Modifier::BOLD),
+    ));
 
     if module.group_by_compose && module.sub_tab == DockerSubTab::Containers {
         spans.push(sep.clone());

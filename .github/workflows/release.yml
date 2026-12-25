@@ -1,0 +1,325 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-14
+            kind: native
+          - target: x86_64-apple-darwin
+            os: macos-14
+            kind: native
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            kind: linux-native
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-22.04
+            kind: musl-native
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04
+            kind: cross-gcc
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-22.04
+            kind: zigbuild
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install aarch64 glibc cross compiler
+        if: matrix.kind == 'cross-gcc'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Install x86_64 musl toolchain
+        if: matrix.kind == 'musl-native'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Install Zig
+        if: matrix.kind == 'zigbuild'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+
+      - name: Install cargo-zigbuild
+        if: matrix.kind == 'zigbuild'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build (macOS / x86_64 glibc)
+        if: matrix.kind == 'native' || matrix.kind == 'linux-native'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Build (x86_64 musl)
+        if: matrix.kind == 'musl-native'
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Build (aarch64 glibc)
+        if: matrix.kind == 'cross-gcc'
+        env:
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Build (aarch64 musl)
+        if: matrix.kind == 'zigbuild'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/zigcc-aarch64-musl" <<'EOF'
+          #!/bin/sh
+          exec zig cc -target aarch64-linux-musl "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/zigcc-aarch64-musl"
+          cat > "$RUNNER_TEMP/zigar" <<'EOF'
+          #!/bin/sh
+          exec zig ar "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/zigar"
+          export CC_aarch64_unknown_linux_musl="$RUNNER_TEMP/zigcc-aarch64-musl"
+          export AR_aarch64_unknown_linux_musl="$RUNNER_TEMP/zigar"
+          cargo zigbuild --release --locked --target ${{ matrix.target }}
+
+      - name: Package binary and tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          bin="target/${target}/release/devbox-tui"
+          test -x "$bin"
+          mkdir -p dist staging
+          cp "$bin" "dist/devbox-tui-${target}"
+          chmod 0755 "dist/devbox-tui-${target}"
+          cp "$bin" staging/devbox-tui
+          chmod 0755 staging/devbox-tui
+          tar -czf "dist/devbox-tui-${target}.tar.gz" -C staging devbox-tui
+          rm -rf staging
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: devbox-tui-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  packages:
+    name: Build deb and rpm packages
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: devbox-tui-*
+          merge-multiple: true
+
+      - name: Install rpmbuild
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+
+      - name: Build packages
+        run: bash packaging/build-linux-packages.sh "${GITHUB_REF_NAME#v}" dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release and Homebrew tap
+    needs: [build, packages]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: devbox-tui-*
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+
+      - name: Generate checksums.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          rm -f checksums.txt
+          find . -maxdepth 1 -type f ! -name checksums.txt -printf '%f\n' |
+            LC_ALL=C sort |
+            while IFS= read -r file; do
+              sha256sum "$file"
+            done > checksums.txt
+          cat checksums.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+      - name: Render Homebrew formula
+        run: |
+          set -euo pipefail
+          bash packaging/render-homebrew-formula.sh "${GITHUB_REF_NAME#v}" dist/checksums.txt \
+            > /tmp/devbox-tui.rb
+          cat /tmp/devbox-tui.rb
+
+      - name: Update Homebrew tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update."
+            exit 0
+          fi
+          tap_dir="$(mktemp -d)"
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/jaspercliff/homebrew-tap.git" "$tap_dir"
+          mkdir -p "$tap_dir/Formula"
+          cp /tmp/devbox-tui.rb "$tap_dir/Formula/devbox-tui.rb"
+          git -C "$tap_dir" config user.name "github-actions[bot]"
+          git -C "$tap_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$tap_dir" add Formula/devbox-tui.rb
+          if git -C "$tap_dir" diff --cached --quiet; then
+            echo "Homebrew formula is already up to date"
+          else
+            git -C "$tap_dir" commit -m "chore: update devbox-tui to ${GITHUB_REF_NAME}"
+            git -C "$tap_dir" push
+          fi
+
+  docker:
+    name: Build and push Docker image
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: devbox-tui-x86_64-unknown-linux-musl
+          path: docker-artifacts/linux-amd64
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: devbox-tui-aarch64-unknown-linux-musl
+          path: docker-artifacts/linux-arm64
+
+      - name: Arrange Docker build context
+        run: |
+          set -euo pipefail
+          mkdir -p docker/linux-amd64 docker/linux-arm64
+          mv docker-artifacts/linux-amd64/devbox-tui-x86_64-unknown-linux-musl docker/linux-amd64/devbox-tui
+          mv docker-artifacts/linux-arm64/devbox-tui-aarch64-unknown-linux-musl docker/linux-arm64/devbox-tui
+          chmod 0755 docker/linux-amd64/devbox-tui docker/linux-arm64/devbox-tui
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packaging/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+
+  repos:
+    name: Publish apt and dnf repositories
+    needs: packages
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+
+      - name: Install repository tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev createrepo-c gnupg rpm
+
+      - name: Publish repositories to gh-pages
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo_url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "$repo_url" gh-pages >/dev/null 2>&1; then
+            git clone --depth 1 --branch gh-pages "$repo_url" pages
+          else
+            mkdir pages
+            git -C pages init -b gh-pages
+            git -C pages remote add origin "$repo_url"
+          fi
+          bash packaging/publish-repos.sh dist pages
+          touch pages/.nojekyll
+          git -C pages config user.name "github-actions[bot]"
+          git -C pages config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C pages add -A
+          if git -C pages diff --cached --quiet; then
+            echo "No repository changes"
+          else
+            git -C pages commit -m "chore: publish packages for ${GITHUB_REF_NAME}"
+            git -C pages push origin gh-pages
+          fi

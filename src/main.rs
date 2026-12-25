@@ -8,6 +8,7 @@ mod storage;
 mod telescope;
 mod theme;
 mod tui;
+mod update;
 
 use std::time::Duration;
 
@@ -18,14 +19,64 @@ use tokio::{process::Command, sync::mpsc};
 
 use crate::{action::Action, app::App, tui::Tui};
 
+fn print_help() {
+    println!(
+        "devbox-tui {} — All-in-one Neovim-style developer TUI\n",
+        update::CURRENT_VERSION
+    );
+    println!("Usage:");
+    println!("  devbox-tui [todo|docker|http|git|utils|1-5]");
+    println!("  devbox-tui --version              Print version");
+    println!("  devbox-tui --check-update         Check GitHub Releases for a newer version");
+    println!("  devbox-tui self-update [--check] [--force]");
+    println!("                                    Download and install the latest release");
+    println!("  devbox-tui --help                 Show this help");
+    println!("\nAliases: `x` after installing with install.sh, Homebrew, apt, dnf or Docker.");
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let cli_tab = match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(result) = crate::modules::git::editor::run_hidden_editor_mode(&args) {
+        if let Err(err) = result {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let first = args.first().map(String::as_str);
+    match first {
         Some("-h" | "--help") => {
-            println!("devbox-tui — All-in-one Neovim-style developer TUI\n");
-            println!("Usage: devbox [todo|docker|http|git|utils]");
+            print_help();
             return Ok(());
         }
+        Some("-V" | "--version" | "version") => {
+            println!("devbox-tui {}", update::CURRENT_VERSION);
+            return Ok(());
+        }
+        Some("--check-update") => {
+            update::run_self_update(true, false).await?;
+            return Ok(());
+        }
+        Some("self-update" | "update" | "upgrade" | "--update") => {
+            let mut check_only = false;
+            let mut force = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--check" | "--check-only" => check_only = true,
+                    "--force" => force = true,
+                    other => {
+                        anyhow::bail!("unknown option for self-update: {other}");
+                    }
+                }
+            }
+            update::run_self_update(check_only, force).await?;
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let cli_tab = match first {
         Some("todo" | "1") => Some(0),
         Some("docker" | "2") => Some(1),
         Some("http" | "3") => Some(2),
@@ -45,6 +96,7 @@ async fn main() -> Result<()> {
     if let Some(tab) = cli_tab {
         app.active_tab = tab;
     }
+    update::spawn_startup_check(tx.clone());
 
     let mut events = tui.event_stream();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(config.tick_ms));
@@ -75,15 +127,20 @@ async fn main() -> Result<()> {
                 }
             }
             Some(action) = rx.recv() => {
-                if let Action::ExecShell { container_id, container_name } = &action {
+                if let Action::ExecShell { container_id, container_name, cli, env } = &action {
                     tui.suspend()?;
                     // Choose a shell that exists in the container, then hand the terminal to it.
                     let mut status: Result<std::process::ExitStatus, String> =
                         Err("Failed to exec shell: no shell found (tried /bin/bash, /bin/sh, /bin/ash, /bin/zsh)".to_string());
                     let mut probe_err: Option<String> = None;
+                    let env_pairs: Vec<(&str, &str)> = env
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
                     for shell in ["/bin/bash", "/bin/sh", "/bin/ash", "/bin/zsh"] {
-                        let probe = Command::new("docker")
+                        let probe = Command::new(cli)
                             .args(["exec", container_id, shell, "-c", "true"])
+                            .envs(env_pairs.iter().copied())
                             .stdin(std::process::Stdio::null())
                             .stdout(std::process::Stdio::null())
                             .stderr(std::process::Stdio::null())
@@ -91,8 +148,9 @@ async fn main() -> Result<()> {
                             .await;
                         match probe {
                             Ok(p) if p.success() => {
-                                status = Command::new("docker")
+                                status = Command::new(cli)
                                     .args(["exec", "-it", container_id, shell])
+                                    .envs(env_pairs.iter().copied())
                                     .status()
                                     .await
                                     .map_err(|e| format!("Failed to exec shell: {e}"));

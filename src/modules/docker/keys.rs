@@ -104,27 +104,116 @@ impl DockerModule {
                 };
                 true
             }
-            DockerModal::CopyFile { mut buffer } => {
+            DockerModal::ComposeOutput {
+                project,
+                action,
+                output,
+                mut scroll,
+                is_error,
+                running,
+            } => {
                 match key.code {
-                    KeyCode::Esc => {}
+                    KeyCode::Esc | KeyCode::Char('q') => return true,
+                    KeyCode::Char('j') | KeyCode::Down => scroll = scroll.saturating_add(2),
+                    KeyCode::Char('k') | KeyCode::Up => scroll = scroll.saturating_sub(2),
+                    KeyCode::Char('g') => scroll = 0,
+                    KeyCode::Char('G') => scroll = scroll.saturating_add(500),
+                    KeyCode::Char('y') => match copy_to_clipboard(&output) {
+                        Ok(()) => {
+                            let _ = tx.send(Action::Notify {
+                                message: "Copied compose output to clipboard".to_string(),
+                                is_error: false,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Action::Notify {
+                                message: err,
+                                is_error: true,
+                            });
+                        }
+                    },
+                    _ => {}
+                }
+                self.modal = DockerModal::ComposeOutput {
+                    project,
+                    action,
+                    output,
+                    scroll,
+                    is_error,
+                    running,
+                };
+                true
+            }
+            DockerModal::FileBrowser => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.close_file_browser();
+                        return true;
+                    }
+                    KeyCode::Char('j') | KeyCode::Down => self.browser_move(1),
+                    KeyCode::Char('k') | KeyCode::Up => self.browser_move(-1),
+                    KeyCode::Char('g') | KeyCode::Home => self.browser_move(-100_000),
+                    KeyCode::Char('G') | KeyCode::End => self.browser_move(100_000),
+                    KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.browser_enter(tx),
+                    KeyCode::Backspace | KeyCode::Char('h') | KeyCode::Left => {
+                        self.browser_parent(tx);
+                    }
+                    KeyCode::Char(' ') => self.browser_toggle_mark(),
+                    KeyCode::Char('a') => self.browser_mark_all(),
+                    KeyCode::Char('y') | KeyCode::Char('c') => self.browser_start_copy(tx),
+                    KeyCode::Char('/') => {
+                        self.modal = DockerModal::FileBrowserPath {
+                            buffer: self
+                                .file_browser
+                                .as_ref()
+                                .map(|b| b.current_dir.clone())
+                                .unwrap_or_else(|| CONTAINER_ROOT.to_string()),
+                        };
+                    }
+                    _ => {}
+                }
+                self.modal = DockerModal::FileBrowser;
+                true
+            }
+            DockerModal::FileBrowserPath { mut buffer } => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.modal = DockerModal::FileBrowser;
+                    }
                     KeyCode::Enter => {
                         let path = buffer.trim().to_string();
-                        if path.is_empty() {
-                            self.modal = DockerModal::CopyFile { buffer };
-                        } else {
-                            self.start_copy_file(path, tx);
-                        }
+                        self.modal = DockerModal::FileBrowser;
+                        self.load_file_browser_dir(path, tx);
                     }
                     KeyCode::Backspace => {
                         buffer.pop();
-                        self.modal = DockerModal::CopyFile { buffer };
+                        self.modal = DockerModal::FileBrowserPath { buffer };
                     }
                     KeyCode::Char(c) => {
                         buffer.push(c);
-                        self.modal = DockerModal::CopyFile { buffer };
+                        self.modal = DockerModal::FileBrowserPath { buffer };
                     }
-                    _ => self.modal = DockerModal::CopyFile { buffer },
+                    _ => self.modal = DockerModal::FileBrowserPath { buffer },
                 }
+                true
+            }
+            DockerModal::BackendSelector { mut selected } => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => return true,
+                    KeyCode::Char('j') | KeyCode::Down => {
+                        selected = (selected + 1).min(self.connections.len().saturating_sub(1));
+                    }
+                    KeyCode::Char('k') | KeyCode::Up => selected = selected.saturating_sub(1),
+                    KeyCode::Enter => {
+                        if let Some(spec) = self.connections.get(selected).cloned() {
+                            self.modal = DockerModal::None;
+                            self.switch_connection(spec.name, tx);
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+                self.modal = DockerModal::BackendSelector { selected };
                 true
             }
             DockerModal::Run {
@@ -166,48 +255,6 @@ impl DockerModule {
                 true
             }
         }
-    }
-
-    pub(super) fn start_copy_file(
-        &mut self,
-        container_path: String,
-        tx: &mpsc::UnboundedSender<Action>,
-    ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let Some(c) = self.selected_container().cloned() else {
-            let _ = tx.send(Action::Notify {
-                message: "Select a container first".to_string(),
-                is_error: true,
-            });
-            return;
-        };
-        let tx = tx.clone();
-        let dest_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let _ = tx.send(Action::Notify {
-            message: format!("Copying {container_path} from {}...", c.name),
-            is_error: false,
-        });
-        tokio::spawn(async move {
-            match client
-                .copy_from_container(&c.id, &container_path, &dest_dir)
-                .await
-            {
-                Ok(path) => {
-                    let _ = tx.send(Action::Notify {
-                        message: format!("Copied to {}", path.display()),
-                        is_error: false,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(Action::Notify {
-                        message: format!("Copy failed: {e}"),
-                        is_error: true,
-                    });
-                }
-            }
-        });
     }
 
     pub(super) fn start_run(&mut self, fields: [String; 5], tx: &mpsc::UnboundedSender<Action>) {

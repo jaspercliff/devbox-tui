@@ -93,13 +93,24 @@ fn render_sub_header(module: &UtilsModule, frame: &mut Frame, area: Rect) {
     }
 
     // Register hit rects for the sub-tool pills (1-cell gap between pills).
-    let labels = [" J JSON ", " B Base64 ", " D Diff ", " W JWT ", " P KillPort "];
+    let labels = [
+        " J JSON ",
+        " B Base64 ",
+        " D Diff ",
+        " W JWT ",
+        " P KillPort ",
+    ];
     let inner = theme::rounded_block().inner(area);
     let mut tx = inner.x.saturating_add(1);
     for (idx, label) in labels.iter().enumerate() {
         let w = label.chars().count() as u16;
         click::add(
-            Rect { x: tx, y: inner.y, width: w, height: 1 },
+            Rect {
+                x: tx,
+                y: inner.y,
+                width: w,
+                height: 1,
+            },
             Click::Module(click_kind::SUB_TAB, idx as u16, 0),
         );
         tx = tx.saturating_add(w + 1);

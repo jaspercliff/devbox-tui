@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+
 use super::*;
 
 pub(super) const MAX_LOG_LINES: usize = 2000;
+pub(super) const MAX_COMPOSE_LOG_LINES: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockerSubTab {
@@ -8,6 +11,7 @@ pub enum DockerSubTab {
     Images,
     Networks,
     Volumes,
+    Compose,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +19,51 @@ pub enum DetailTab {
     Logs,
     Inspect,
     Stats,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileBrowserState {
+    pub container_id: String,
+    pub container_name: String,
+    pub current_dir: String,
+    pub entries: Vec<ContainerFileEntry>,
+    pub selected: usize,
+    pub marked: HashSet<String>,
+    pub status: Option<String>,
+    pub loading: bool,
+    pub dest_dir: PathBuf,
+    pub request_id: u64,
+}
+
+impl FileBrowserState {
+    pub fn selected_entry(&self) -> Option<&ContainerFileEntry> {
+        self.entries.get(self.selected)
+    }
+
+    pub fn copy_targets(&self) -> Vec<String> {
+        if !self.marked.is_empty() {
+            let mut targets: Vec<String> = self.marked.iter().cloned().collect();
+            targets.sort();
+            // Drop descendants of already-marked directories.
+            targets
+                .into_iter()
+                .filter(|path| {
+                    !self.marked.iter().any(|other| {
+                        other != path
+                            && (other == CONTAINER_ROOT
+                                || path.starts_with(&format!(
+                                    "{}/",
+                                    other.trim_end_matches(CONTAINER_ROOT)
+                                )))
+                    })
+                })
+                .collect()
+        } else {
+            self.selected_entry()
+                .map(|e| vec![e.path.clone()])
+                .unwrap_or_default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,9 +83,24 @@ pub enum DockerModal {
         is_error: bool,
         running: bool,
     },
-    /// Copy a file out of a container: input is the path inside the container.
-    CopyFile {
+    /// Interactive file browser inside the selected container.
+    FileBrowser,
+    /// Path jump prompt while the file browser is open.
+    FileBrowserPath {
         buffer: String,
+    },
+    /// Output of a compose project operation (up / down / restart).
+    ComposeOutput {
+        project: String,
+        action: ComposeAction,
+        output: String,
+        scroll: u16,
+        is_error: bool,
+        running: bool,
+    },
+    /// Connection/context picker (Docker contexts, Podman, remote hosts).
+    BackendSelector {
+        selected: usize,
     },
     /// Create & run container form: [image, name, ports, env, cmd]
     Run {
@@ -57,6 +121,7 @@ pub enum ConfirmTarget {
     Image { id: String, name: String },
     Network { id: String, name: String },
     Volume { name: String },
+    ComposeDown { project: ComposeProject },
     PruneContainers,
     PruneImages,
     PruneVolumes,
@@ -66,6 +131,8 @@ pub enum ConfirmTarget {
 pub struct DockerModule {
     pub(super) client: Option<DockerClient>,
     pub connected: bool,
+    pub connections: Vec<ConnectionSpec>,
+    pub active_connection: String,
     pub sub_tab: DockerSubTab,
     pub detail_tab: DetailTab,
     pub focus: FocusPane,
@@ -81,6 +148,13 @@ pub struct DockerModule {
 
     pub volumes: Vec<VolumeItem>,
     pub volume_table_state: TableState,
+
+    pub compose_table_state: TableState,
+    pub compose_logs: VecDeque<String>,
+    pub compose_log_scroll: u16,
+    pub compose_log_follow: bool,
+    pub active_compose_project: Option<String>,
+    pub(super) compose_log_cancel: Option<CancellationToken>,
 
     /// Group the container list by compose project (sorted) and show a Project column.
     pub group_by_compose: bool,
@@ -115,6 +189,9 @@ pub struct DockerModule {
     pub log_search_mode: bool,
     pub log_match_pos: Option<usize>,
 
+    pub file_browser: Option<FileBrowserState>,
+    pub(super) file_browser_request: u64,
+
     pub modal: DockerModal,
     pub(super) pending_exec: Option<(String, String)>,
 
@@ -124,4 +201,6 @@ pub struct DockerModule {
     pub(super) pending_toggle: Option<String>,
     /// Container id to select once the first container list arrives (session restore).
     pub(super) restore_container_id: Option<String>,
+    /// Connection name to restore on startup.
+    pub(super) restore_connection: Option<String>,
 }

@@ -6,8 +6,8 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
 };
 
-use super::super::{REMINDER_PRESETS, ReminderRepeat, TodoModal, TodoModule};
 use super::super::click_kind::*;
+use super::super::{REMINDER_PRESETS, ReminderRepeat, TodoModal, TodoModule};
 use super::helpers::*;
 use crate::click::{self, Click};
 use crate::theme;

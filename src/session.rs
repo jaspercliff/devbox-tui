@@ -11,6 +11,7 @@ pub struct Session {
     pub docker_container_id: Option<String>,
     pub docker_sub_tab: Option<String>,
     pub docker_group_compose: bool,
+    pub docker_connection: Option<String>,
     /// Working directory of the HTTP collection the session belongs to, so
     /// stale editor state is not restored into a different workspace.
     pub http_workspace: Option<String>,
@@ -26,6 +27,9 @@ pub struct Session {
     pub todo_board_selected: usize,
     pub git_sub_tab: Option<String>,
     pub git_focus: Option<String>,
+    /// Active Git repository/worktree path and registered repositories.
+    pub git_repo_path: Option<String>,
+    pub git_repos: Vec<String>,
     pub command_history: Vec<String>,
 }
 
@@ -63,6 +67,7 @@ mod tests {
             docker_container_id: Some("abc123".to_string()),
             docker_sub_tab: Some("images".to_string()),
             docker_group_compose: true,
+            docker_connection: Some("default".to_string()),
             http_workspace: Some("/tmp/java-lab".to_string()),
             http_collection: Some("Get users".to_string()),
             http_method: "POST".to_string(),
@@ -76,6 +81,8 @@ mod tests {
             todo_board_selected: 1,
             git_sub_tab: Some("log".to_string()),
             git_focus: Some("detail".to_string()),
+            git_repo_path: Some("/tmp/repo".to_string()),
+            git_repos: vec!["/tmp/repo".to_string()],
             command_history: vec![":q".to_string()],
         };
         let json = serde_json::to_string(&session).unwrap();
@@ -83,6 +90,7 @@ mod tests {
         assert_eq!(back.active_tab, 2);
         assert_eq!(back.docker_container_id.as_deref(), Some("abc123"));
         assert!(back.docker_group_compose);
+        assert_eq!(back.docker_connection.as_deref(), Some("default"));
         assert_eq!(back.http_url, "https://example.com/api");
         assert_eq!(back.http_sidebar_focus.as_deref(), Some("history"));
         assert_eq!(back.http_collapsed_folders, vec!["v1"]);

@@ -81,9 +81,9 @@ impl ClickTracker {
         }
         let click = hit(mouse.column, mouse.row)?;
         let now = Instant::now();
-        let double = self
-            .last
-            .is_some_and(|(prev, at)| prev == click && now.duration_since(at) <= DOUBLE_CLICK_INTERVAL);
+        let double = self.last.is_some_and(|(prev, at)| {
+            prev == click && now.duration_since(at) <= DOUBLE_CLICK_INTERVAL
+        });
         self.last = if double { None } else { Some((click, now)) };
         Some((click, double))
     }

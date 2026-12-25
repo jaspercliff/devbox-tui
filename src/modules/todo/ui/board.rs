@@ -6,8 +6,8 @@ use ratatui::{
     widgets::{List, ListItem, Paragraph},
 };
 
-use super::super::{SidebarEntry, TodoColumn, TodoFocus, TodoItem, TodoModule, TodoStatus};
 use super::super::click_kind::*;
+use super::super::{SidebarEntry, TodoColumn, TodoFocus, TodoItem, TodoModule, TodoStatus};
 use super::helpers::*;
 use super::modals::render_modal;
 use crate::click::{self, Click};
@@ -340,11 +340,7 @@ fn board_item_line(item: &TodoItem, selected: bool, col_width: usize) -> Vec<Lin
 fn render_board(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
     click::add(
         area,
-        Click::Module(
-            BOARD_COL,
-            module.board_column.index() as u16,
-            0,
-        ),
+        Click::Module(BOARD_COL, module.board_column.index() as u16, 0),
     );
     let focused = module.focus == TodoFocus::List;
     let (title_color, title_spans) = panel_title(module);
@@ -466,13 +462,18 @@ fn render_board(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
             },
             Click::Module(BOARD_COL, col_idx, 0),
         );
-        let marker_index = module.drag.filter(|d| {
-            d.target_col == col && (d.target_col != d.from_col || d.target_row != d.from_row)
-        }).map(|d| d.target_row.min(rows.len().saturating_sub(1)));
+        let marker_index = module
+            .drag
+            .filter(|d| {
+                d.target_col == col && (d.target_col != d.from_col || d.target_row != d.from_row)
+            })
+            .map(|d| d.target_row.min(rows.len().saturating_sub(1)));
         let mut item_y = content[2].y;
         let mut item_idx = 0usize;
         for (row_idx, row) in rows.iter().enumerate() {
-            let remaining = content[2].height.saturating_sub(item_y.saturating_sub(content[2].y));
+            let remaining = content[2]
+                .height
+                .saturating_sub(item_y.saturating_sub(content[2].y));
             let height = row.height().min(u16::MAX as usize).min(remaining as usize) as u16;
             if height == 0 {
                 break;
@@ -647,7 +648,8 @@ fn render_list(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
         let height = item
             .height()
             .min(u16::MAX as usize)
-            .min(inner.height.saturating_sub(y.saturating_sub(inner.y)) as usize) as u16;
+            .min(inner.height.saturating_sub(y.saturating_sub(inner.y)) as usize)
+            as u16;
         if height == 0 {
             break;
         }

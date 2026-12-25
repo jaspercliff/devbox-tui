@@ -7,13 +7,23 @@ pub(crate) fn render_sidebar(module: &mut HttpModule, frame: &mut Frame, area: R
     let mut px = area.x.saturating_add(2);
     let coll_w = "Collections".len() as u16 + 2;
     click::add(
-        Rect { x: px, y: area.y, width: coll_w, height: 1 },
+        Rect {
+            x: px,
+            y: area.y,
+            width: coll_w,
+            height: 1,
+        },
         Click::Module(SIDEBAR_TAB, 0, 0),
     );
     px = px.saturating_add(coll_w + 1);
     let hist_w = format!("History {}", module.history.len()).len() as u16 + 2;
     click::add(
-        Rect { x: px, y: area.y, width: hist_w, height: 1 },
+        Rect {
+            x: px,
+            y: area.y,
+            width: hist_w,
+            height: 1,
+        },
         Click::Module(SIDEBAR_TAB, 1, 0),
     );
 
@@ -132,7 +142,12 @@ pub(crate) fn render_sidebar(module: &mut HttpModule, frame: &mut Frame, area: R
                     break;
                 }
                 click::add(
-                    Rect { x: area.x, y, width: area.width, height: 1 },
+                    Rect {
+                        x: area.x,
+                        y,
+                        width: area.width,
+                        height: 1,
+                    },
                     Click::Module(SIDEBAR_ROW, idx.min(u16::MAX as usize) as u16, 0),
                 );
             }
@@ -242,7 +257,12 @@ pub(crate) fn render_sidebar(module: &mut HttpModule, frame: &mut Frame, area: R
                         break;
                     }
                     click::add(
-                        Rect { x: area.x, y, width: area.width, height },
+                        Rect {
+                            x: area.x,
+                            y,
+                            width: area.width,
+                            height,
+                        },
                         Click::Module(SIDEBAR_ROW, idx.min(u16::MAX as usize) as u16, 0),
                     );
                     y = y.saturating_add(height);

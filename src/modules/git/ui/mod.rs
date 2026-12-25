@@ -1,4 +1,7 @@
+mod blame;
+mod graph;
 mod highlight;
+mod hunk;
 mod main;
 mod modals;
 

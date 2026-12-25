@@ -3,7 +3,9 @@ use tokio::sync::mpsc;
 use crate::modules::Module;
 use crate::modules::docker::{DockerModule, click_kind as docker_click};
 use crate::modules::git::{GitFocus, GitInputMode, GitModule, GitSubTab, click_kind as git_click};
-use crate::modules::http::{HttpFocus, HttpModule, InputMode, RequestTab, click_kind as http_click};
+use crate::modules::http::{
+    HttpFocus, HttpModule, InputMode, RequestTab, click_kind as http_click,
+};
 use crate::modules::utils::{UtilsFocus, UtilsModule, UtilsSubTab, click_kind as utils_click};
 
 #[tokio::test]

@@ -59,24 +59,52 @@ pub(super) fn render_modal(module: &DockerModule, frame: &mut Frame, area: Rect)
             is_error,
             running,
         } => {
-            render_exec_output_modal(
-                frame, area, container, command, output, *scroll, *is_error, *running,
+            let title = format!(" ⌘ Exec {container} $ {} ", truncate_chars(command, 60));
+            render_output_modal(
+                frame, area, &title, command, output, *scroll, *is_error, *running,
             );
         }
-        DockerModal::CopyFile { buffer } => {
-            let name = module
-                .selected_container()
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| "container".to_string());
-            let title = format!(" ⇩ Copy file from {name} → ./ ");
-            render_input_modal(
+        DockerModal::ComposeOutput {
+            project,
+            action,
+            output,
+            scroll,
+            is_error,
+            running,
+        } => {
+            let title = format!(" ▦ Compose {} {} ", project, action.subcommand());
+            render_output_modal(
                 frame,
                 area,
                 &title,
-                "Path",
-                "/etc/hosts",
-                buffer,
-                "Copy to cwd",
+                action.subcommand(),
+                output,
+                *scroll,
+                *is_error,
+                *running,
+            );
+        }
+        DockerModal::FileBrowser => {
+            if let Some(browser) = &module.file_browser {
+                render_file_browser(frame, area, browser);
+            }
+        }
+        DockerModal::FileBrowserPath { buffer } => {
+            let name = module
+                .file_browser
+                .as_ref()
+                .map(|b| b.container_name.as_str())
+                .unwrap_or("container");
+            let title = format!(" ⇩ Go to path in {name} ");
+            render_input_modal(frame, area, &title, "Path", "/etc", buffer, "Open");
+        }
+        DockerModal::BackendSelector { selected } => {
+            render_backend_selector(
+                frame,
+                area,
+                &module.connections,
+                *selected,
+                &module.active_connection,
             );
         }
         DockerModal::Run { focus, fields } => render_run_modal(frame, area, *focus, fields),
@@ -295,10 +323,10 @@ pub(super) fn render_run_modal(frame: &mut Frame, area: Rect, focus: usize, fiel
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_exec_output_modal(
+pub(super) fn render_output_modal(
     frame: &mut Frame,
     area: Rect,
-    container: &str,
+    title: &str,
     command: &str,
     output: &str,
     scroll: u16,
@@ -313,17 +341,13 @@ pub(super) fn render_exec_output_modal(
     } else {
         theme::blue()
     };
-    let title = format!(
-        " ⌘ Exec {container} $ {} ",
-        truncate_chars(command, modal_area.width.saturating_sub(18) as usize)
-    );
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color))
         .style(Style::default().bg(theme::bg_float()))
         .title(Span::styled(
-            title,
+            title.to_string(),
             Style::default()
                 .fg(border_color)
                 .add_modifier(Modifier::BOLD),
@@ -366,12 +390,12 @@ pub(super) fn render_exec_output_modal(
 
     let body_text = if output.is_empty() {
         if running {
-            "Waiting for command output..."
+            format!("Waiting for `{command}` output...")
         } else {
-            "(no output)"
+            "(no output)".to_string()
         }
     } else {
-        output
+        output.to_string()
     };
     let p = Paragraph::new(body_text)
         .style(Style::default().fg(if is_error { theme::red() } else { theme::fg() }))
@@ -390,6 +414,250 @@ pub(super) fn render_exec_output_modal(
         Span::styled(":Close", Style::default().fg(theme::fg_muted())),
     ]);
     frame.render_widget(Paragraph::new(footer), chunks[2]);
+}
+
+fn render_file_browser(frame: &mut Frame, area: Rect, browser: &FileBrowserState) {
+    let modal_area = theme::centered_rect(area, 80, 76);
+    clear_area(frame, modal_area);
+    click::add(modal_area, Click::Module(MODAL_ACTION, MODAL_CLOSE, 0));
+    let title = format!(" ⇩ {} · {} ", browser.container_name, browser.current_dir);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme::blue()))
+        .style(Style::default().bg(theme::bg_float()))
+        .title(Span::styled(
+            truncate_chars(&title, modal_area.width.saturating_sub(4) as usize),
+            Style::default()
+                .fg(theme::blue())
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal_area);
+    let inner = theme::rounded_block().inner(modal_area);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    let header = Line::from(vec![
+        Span::styled(" Mark ", Style::default().fg(theme::yellow())),
+        Span::styled(" Type ", Style::default().fg(theme::yellow())),
+        Span::styled(" Name ", Style::default().fg(theme::yellow())),
+    ]);
+    frame.render_widget(header, chunks[0]);
+
+    if browser.loading {
+        frame.render_widget(
+            Paragraph::new("Loading directory...").style(Style::default().fg(theme::cyan())),
+            chunks[1],
+        );
+    } else if let Some(err) = &browser.status {
+        frame.render_widget(
+            Paragraph::new(err.as_str()).style(Style::default().fg(theme::red())),
+            chunks[1],
+        );
+    } else if browser.entries.is_empty() {
+        frame.render_widget(
+            Paragraph::new("(empty directory)").style(Style::default().fg(theme::fg_muted())),
+            chunks[1],
+        );
+    } else {
+        let rows: Vec<Row> = browser
+            .entries
+            .iter()
+            .map(|e| {
+                let marked = browser.marked.contains(&e.path);
+                let (kind, color) = if e.is_dir {
+                    ("DIR", theme::cyan())
+                } else if e.is_symlink {
+                    ("LNK", theme::magenta())
+                } else {
+                    ("FILE", theme::fg())
+                };
+                let size = e
+                    .size
+                    .map(format_bytes_adaptive)
+                    .unwrap_or_else(|| "-".to_string());
+                let name = if let Some(target) = &e.link_target {
+                    format!("{} → {}", e.name, target)
+                } else {
+                    e.name.clone()
+                };
+                Row::new(vec![
+                    Cell::from(Span::styled(
+                        if marked { " ✓ " } else { "   " },
+                        Style::default()
+                            .fg(theme::green())
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Cell::from(Span::styled(
+                        format!("{kind:<4}"),
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    )),
+                    Cell::from(Span::styled(name, Style::default().fg(theme::fg()))),
+                    Cell::from(Span::styled(size, Style::default().fg(theme::fg_muted()))),
+                ])
+            })
+            .collect();
+        let mut table_state = TableState::default();
+        table_state.select(Some(browser.selected));
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Length(5),
+                Constraint::Length(6),
+                Constraint::Fill(1),
+                Constraint::Length(11),
+            ],
+        )
+        .row_highlight_style(theme::highlight_row_style());
+        frame.render_stateful_widget(table, chunks[1], &mut table_state);
+        for idx in 0..browser.entries.len().min(chunks[1].height as usize) {
+            click::add(
+                Rect {
+                    x: chunks[1].x,
+                    y: chunks[1].y.saturating_add(idx as u16),
+                    width: chunks[1].width,
+                    height: 1,
+                },
+                Click::Module(FILE_ROW, idx as u16, 0),
+            );
+        }
+    }
+    let action_line = Line::from(vec![
+        Span::styled(
+            " y Copy ",
+            Style::default()
+                .bg(theme::green())
+                .fg(theme::bg())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" ({} marked)   ", browser.marked.len()),
+            Style::default().fg(theme::fg_muted()),
+        ),
+        Span::styled(" / Go to path ", Style::default().fg(theme::cyan())),
+        Span::styled("   Esc Close", Style::default().fg(theme::fg_muted())),
+    ]);
+    click::add(
+        Rect {
+            x: chunks[2].x,
+            y: chunks[2].y,
+            width: 10,
+            height: 1,
+        },
+        Click::Module(MODAL_ACTION, MODAL_COPY, 0),
+    );
+    click::add(
+        Rect {
+            x: chunks[2].x.saturating_add(26),
+            y: chunks[2].y,
+            width: 15,
+            height: 1,
+        },
+        Click::Module(MODAL_ACTION, MODAL_GOTO, 0),
+    );
+    frame.render_widget(action_line, chunks[2]);
+
+    let footer = format!(
+        "→ {} | j/k Move · Enter Dir/Mark · Space Mark · a All · h Up · / Path · y Copy",
+        browser.dest_dir.display()
+    );
+    frame.render_widget(
+        Paragraph::new(truncate_chars(
+            &footer,
+            modal_area.width.saturating_sub(2) as usize,
+        ))
+        .style(Style::default().fg(theme::fg_muted())),
+        chunks[3],
+    );
+}
+
+fn render_backend_selector(
+    frame: &mut Frame,
+    area: Rect,
+    connections: &[ConnectionSpec],
+    selected: usize,
+    active: &str,
+) {
+    let modal_area = theme::centered_rect(area, 76, 18);
+    clear_area(frame, modal_area);
+    click::add(modal_area, Click::Module(MODAL_ACTION, MODAL_CLOSE, 0));
+    let title = " ◈ Docker / Podman Contexts ";
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme::magenta()))
+        .style(Style::default().bg(theme::bg_float()))
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(theme::magenta())
+                .add_modifier(Modifier::BOLD),
+        ));
+    frame.render_widget(block, modal_area);
+    let inner = theme::rounded_block().inner(modal_area);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(1)])
+        .split(inner);
+
+    let rows: Vec<Row> = connections
+        .iter()
+        .map(|c| {
+            let marker = if c.name == active { "●" } else { " " };
+            Row::new(vec![
+                Cell::from(Span::styled(
+                    format!(" {marker} "),
+                    Style::default().fg(theme::green()),
+                )),
+                Cell::from(Span::styled(
+                    c.name.clone(),
+                    Style::default()
+                        .fg(theme::fg())
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Cell::from(Span::styled(
+                    c.description(),
+                    Style::default().fg(theme::fg_muted()),
+                )),
+            ])
+        })
+        .collect();
+    let mut table_state = TableState::default();
+    table_state.select(Some(selected));
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(4),
+            Constraint::Length(18),
+            Constraint::Fill(1),
+        ],
+    )
+    .row_highlight_style(theme::highlight_row_style());
+    frame.render_stateful_widget(table, chunks[0], &mut table_state);
+    for idx in 0..connections.len().min(chunks[0].height as usize) {
+        click::add(
+            Rect {
+                x: chunks[0].x,
+                y: chunks[0].y.saturating_add(idx as u16),
+                width: chunks[0].width,
+                height: 1,
+            },
+            Click::Module(BACKEND_ROW, idx as u16, 0),
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(" j/k Select · Enter Connect · Esc Cancel")
+            .style(Style::default().fg(theme::fg_muted())),
+        chunks[1],
+    );
 }
 
 pub(super) fn kv_line<'a>(k: &'a str, v: &'a str) -> Line<'a> {
@@ -430,6 +698,10 @@ fn confirm_message(module: &DockerModule, target: &ConfirmTarget) -> (String, St
         ConfirmTarget::Volume { name } => (
             format!("Remove volume '{name}'? Data will be lost."),
             "⚠ Confirm Delete".to_string(),
+        ),
+        ConfirmTarget::ComposeDown { project } => (
+            format!("Run compose down for project '{}'?", project.name),
+            "⚠ Confirm Compose Down".to_string(),
         ),
         ConfirmTarget::PruneContainers => {
             let stopped = module

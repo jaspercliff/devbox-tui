@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 use crate::action::Action;
 use crate::modules::Module;
 
-use super::state::{click_kind::*, UtilsFocus, UtilsModule, UtilsSubTab};
+use super::state::{UtilsFocus, UtilsModule, UtilsSubTab, click_kind::*};
 
 impl UtilsModule {
     pub(crate) fn handle_click_event(
@@ -83,10 +83,7 @@ impl UtilsModule {
                 if row < self.port_processes.len() {
                     self.port_table_state.select(Some(row));
                     if double {
-                        self.handle_key(
-                            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
-                            tx,
-                        );
+                        self.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), tx);
                     }
                 }
             }

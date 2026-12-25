@@ -21,6 +21,7 @@ impl DockerModule {
                     1 => DockerSubTab::Images,
                     2 => DockerSubTab::Networks,
                     3 => DockerSubTab::Volumes,
+                    4 => DockerSubTab::Compose,
                     _ => DockerSubTab::Containers,
                 };
                 self.focus = FocusPane::List;
@@ -32,6 +33,7 @@ impl DockerModule {
                         }
                     }
                     DockerSubTab::Images => self.on_image_selected(tx),
+                    DockerSubTab::Compose => self.on_compose_project_selected(tx),
                     _ => self.move_selection(0, tx),
                 }
             }
@@ -112,6 +114,14 @@ impl DockerModule {
                         }
                         self.volume_table_state.select(Some(idx.min(len - 1)));
                     }
+                    DockerSubTab::Compose => {
+                        let len = self.compose_projects().len();
+                        if len == 0 {
+                            return;
+                        }
+                        self.compose_table_state.select(Some(idx.min(len - 1)));
+                        self.on_compose_project_selected(tx);
+                    }
                 }
             }
             CONFIRM => {
@@ -135,6 +145,39 @@ impl DockerModule {
                     if let DockerModal::Run { focus, fields } = &mut self.modal {
                         *focus = (a as usize).min(fields.len() - 1);
                     }
+                }
+            },
+            FILE_ROW => {
+                if let Some(browser) = &mut self.file_browser
+                    && (browser.entries.len() as u16) > a
+                {
+                    browser.selected = a as usize;
+                }
+            }
+            BACKEND_ROW => {
+                if let DockerModal::BackendSelector { selected } = &mut self.modal
+                    && (self.connections.len() as u16) > a
+                {
+                    *selected = a as usize;
+                }
+            }
+            MODAL_ACTION => match a {
+                MODAL_COPY => self.browser_start_copy(tx),
+                MODAL_UP => self.start_compose_action(ComposeAction::Up, tx),
+                MODAL_DOWN => self.confirm_compose_down(tx),
+                MODAL_RESTART => self.start_compose_action(ComposeAction::Restart, tx),
+                MODAL_LOGS => self.start_compose_action(ComposeAction::Logs, tx),
+                MODAL_GOTO => {
+                    self.modal = DockerModal::FileBrowserPath {
+                        buffer: self
+                            .file_browser
+                            .as_ref()
+                            .map(|b| b.current_dir.clone())
+                            .unwrap_or_else(|| CONTAINER_ROOT.to_string()),
+                    };
+                }
+                _ => {
+                    self.handle_modal_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), tx);
                 }
             },
             _ => {}

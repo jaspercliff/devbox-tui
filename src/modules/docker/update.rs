@@ -1,8 +1,29 @@
 use super::*;
 
+const CMD_PULL: &str = "pull";
+const CMD_EXEC: &str = "exec";
+const CMD_CP: &str = "cp";
+const CMD_REFRESH: &str = "r";
+const CMD_REFRESH_LONG: &str = "refresh";
+const CMD_NETWORKS: &str = "networks";
+const CMD_NETS: &str = "nets";
+const CMD_VOLUMES: &str = "volumes";
+const CMD_VOLS: &str = "vols";
+const CMD_COMPOSE: &str = "compose";
+const CMD_PROJECTS: &str = "projects";
+const CMD_COMPOSE_PROJECTS: &str = "compose-projects";
+const CMD_COMPOSE_UP: &str = "cup";
+const CMD_COMPOSE_DOWN: &str = "cdown";
+const CMD_COMPOSE_RESTART: &str = "crestart";
+const CMD_COMPOSE_LOGS: &str = "clogs";
+const CMD_CONTEXT: &str = "context";
+const CMD_BACKEND: &str = "backend";
+const CMD_RUN: &str = "run";
+const CMD_PRUNE: &str = "prune";
+
 impl DockerModule {
     pub(super) fn handle_command(&mut self, cmd: &str, tx: &mpsc::UnboundedSender<Action>) -> bool {
-        if let Some(rest) = cmd.strip_prefix("pull") {
+        if let Some(rest) = cmd.strip_prefix(CMD_PULL) {
             let arg = rest.trim();
             if arg.is_empty() {
                 self.sub_tab = DockerSubTab::Images;
@@ -14,7 +35,7 @@ impl DockerModule {
             }
             return true;
         }
-        if let Some(rest) = cmd.strip_prefix("exec") {
+        if let Some(rest) = cmd.strip_prefix(CMD_EXEC) {
             let arg = rest.trim();
             if arg.is_empty() {
                 if let Some(c) = self.selected_container() {
@@ -35,45 +56,79 @@ impl DockerModule {
             return true;
         }
 
-        if let Some(rest) = cmd.strip_prefix("cp") {
+        if let Some(rest) = cmd.strip_prefix(CMD_CP) {
+            let arg = rest.trim();
+            self.sub_tab = DockerSubTab::Containers;
+            if arg.is_empty() {
+                self.open_file_browser(CONTAINER_ROOT.to_string(), tx);
+            } else {
+                self.open_file_browser(arg.to_string(), tx);
+            }
+            return true;
+        }
+
+        if let Some(rest) = cmd
+            .strip_prefix(CMD_CONTEXT)
+            .or_else(|| cmd.strip_prefix(CMD_BACKEND))
+        {
             let arg = rest.trim();
             if arg.is_empty() {
-                self.sub_tab = DockerSubTab::Containers;
-                self.modal = DockerModal::CopyFile {
-                    buffer: String::new(),
-                };
+                self.open_backend_selector();
             } else {
-                self.sub_tab = DockerSubTab::Containers;
-                self.start_copy_file(arg.to_string(), tx);
+                self.switch_connection(arg.to_string(), tx);
             }
             return true;
         }
 
         match cmd {
-            "r" | "refresh" => {
+            CMD_REFRESH | CMD_REFRESH_LONG => {
                 self.refresh_all(tx);
                 true
             }
-            "networks" | "nets" => {
+            CMD_NETWORKS | CMD_NETS => {
                 self.sub_tab = DockerSubTab::Networks;
                 self.focus = FocusPane::List;
                 self.stop_container_streams();
                 true
             }
-            "volumes" | "vols" => {
+            CMD_VOLUMES | CMD_VOLS => {
                 self.sub_tab = DockerSubTab::Volumes;
                 self.focus = FocusPane::List;
                 self.stop_container_streams();
                 true
             }
-            "compose" => {
+            CMD_COMPOSE => {
                 self.sub_tab = DockerSubTab::Containers;
                 self.focus = FocusPane::List;
                 self.group_by_compose = !self.group_by_compose;
                 self.move_selection(0, tx);
                 true
             }
-            "run" => {
+            CMD_PROJECTS | CMD_COMPOSE_PROJECTS => {
+                self.open_compose_tab(tx);
+                true
+            }
+            CMD_COMPOSE_UP => {
+                self.open_compose_tab(tx);
+                self.start_compose_action(ComposeAction::Up, tx);
+                true
+            }
+            CMD_COMPOSE_DOWN => {
+                self.open_compose_tab(tx);
+                self.confirm_compose_down(tx);
+                true
+            }
+            CMD_COMPOSE_RESTART => {
+                self.open_compose_tab(tx);
+                self.start_compose_action(ComposeAction::Restart, tx);
+                true
+            }
+            CMD_COMPOSE_LOGS => {
+                self.open_compose_tab(tx);
+                self.start_compose_action(ComposeAction::Logs, tx);
+                true
+            }
+            CMD_RUN => {
                 self.sub_tab = DockerSubTab::Containers;
                 self.focus = FocusPane::List;
                 self.modal = DockerModal::Run {
@@ -82,12 +137,13 @@ impl DockerModule {
                 };
                 true
             }
-            "prune" => {
+            CMD_PRUNE => {
                 self.confirm_modal = Some(match self.sub_tab {
                     DockerSubTab::Containers => ConfirmTarget::PruneContainers,
                     DockerSubTab::Images => ConfirmTarget::PruneImages,
                     DockerSubTab::Networks => ConfirmTarget::PruneNetworks,
                     DockerSubTab::Volumes => ConfirmTarget::PruneVolumes,
+                    DockerSubTab::Compose => ConfirmTarget::PruneContainers,
                 });
                 true
             }
@@ -121,6 +177,12 @@ impl DockerModule {
                     self.container_table_state.select(Some(pos));
                 } else {
                     self.container_table_state.select(Some(0));
+                }
+                let projects = self.compose_projects();
+                if projects.is_empty() {
+                    self.compose_table_state.select(None);
+                } else if self.compose_table_state.selected().is_none() {
+                    self.compose_table_state.select(Some(0));
                 }
                 self.on_container_selected(tx);
             }
@@ -321,6 +383,115 @@ impl DockerModule {
                     }
                 }
             }
+            DockerAction::FileListLoaded { request_id, result } => {
+                let matches = self
+                    .file_browser
+                    .as_ref()
+                    .is_some_and(|b| b.request_id == *request_id);
+                if !matches {
+                    return;
+                }
+                if let Some(browser) = &mut self.file_browser {
+                    browser.loading = false;
+                    match result {
+                        Ok(entries) => {
+                            browser.entries = entries.clone();
+                            browser.selected = browser
+                                .selected
+                                .min(browser.entries.len().saturating_sub(1));
+                            browser.status = None;
+                        }
+                        Err(err) => {
+                            browser.entries.clear();
+                            browser.selected = 0;
+                            browser.status = Some(err.clone());
+                        }
+                    }
+                }
+            }
+            DockerAction::ComposeLogLine { project, line } => {
+                if self.active_compose_project.as_deref() == Some(project.as_str()) {
+                    if self.compose_logs.len() >= MAX_COMPOSE_LOG_LINES {
+                        self.compose_logs.pop_front();
+                    }
+                    self.compose_logs.push_back(line.clone());
+                }
+            }
+            DockerAction::ComposeLogEnded {
+                project,
+                error: Some(err),
+            } => {
+                if self.active_compose_project.as_deref() == Some(project.as_str()) {
+                    self.compose_logs
+                        .push_back(format!("[compose logs ended: {err}]"));
+                }
+            }
+            DockerAction::ComposeLogEnded { error: None, .. } => {}
+            DockerAction::ComposeOperationFinished {
+                project,
+                action,
+                result,
+            } => {
+                if let DockerModal::ComposeOutput {
+                    project: modal_project,
+                    action: modal_action,
+                    output,
+                    running,
+                    is_error,
+                    ..
+                } = &mut self.modal
+                    && modal_project == project
+                    && modal_action == action
+                {
+                    *running = false;
+                    match result {
+                        Ok(text) => {
+                            *output = if text.is_empty() {
+                                "(no output)".to_string()
+                            } else {
+                                text.clone()
+                            };
+                            *is_error = false;
+                        }
+                        Err(err) => {
+                            *output = err.clone();
+                            *is_error = true;
+                        }
+                    }
+                }
+                if result.is_ok() {
+                    self.refresh_all(tx);
+                }
+            }
+            DockerAction::ConnectionChanged { name, result } => match result {
+                Ok(client) => {
+                    self.client = Some(client.clone());
+                    self.connected = true;
+                    self.active_connection = name.clone();
+                    self.restore_connection = Some(name.clone());
+                    self.stop_container_streams();
+                    self.stop_compose_logs();
+                    self.containers.clear();
+                    self.images.clear();
+                    self.networks.clear();
+                    self.volumes.clear();
+                    self.logs.clear();
+                    self.compose_logs.clear();
+                    self.file_browser = None;
+                    self.modal = DockerModal::None;
+                    let _ = tx.send(Action::Notify {
+                        message: format!("Connected to {name}"),
+                        is_error: false,
+                    });
+                    self.refresh_all(tx);
+                }
+                Err(err) => {
+                    let _ = tx.send(Action::Notify {
+                        message: format!("Connection to {name} failed: {err}"),
+                        is_error: true,
+                    });
+                }
+            },
         }
     }
 }

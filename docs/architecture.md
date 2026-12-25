@@ -4,7 +4,7 @@
 
 ## 1. 核心事件循环
 
-入口位于 [src/main.rs](file:///Users/jasper/code/temp/x/src/main.rs)，通过 `tokio::select!` 并发监听三类事件：
+入口位于 [src/main.rs](../src/main.rs)，通过 `tokio::select!` 并发监听三类事件：
 
 1. **Tick 定时器**（默认 `250ms`，可在 `config.json` 配置）：驱动 Toast 过期、Todo 提醒检查、自动归档与会话定时持久化。
 2. **终端输入流**（`crossterm::event::EventStream`）：处理 `Event::Key`（仅响应 `Press`）与 `Event::Mouse`（单击/双击/拖拽）。
@@ -28,14 +28,14 @@ src/
     ├── mod.rs         # Module trait 定义
     ├── todo/          # Todo 列表、看板、提醒与归档
     ├── docker/        # Bollard Docker 容器/Compose/镜像/网络/卷/Stats/Exec
-    ├── http/          # Reqwest 客户端、Collections 目录树、多环境、导入导出
+    ├── http/          # Reqwest 客户端、OpenCollection YAML 工作区、目录树、多环境
     ├── git/           # 异步 git CLI、Diff 分页高亮、Stash、冲突解决
     └── utils/         # JSON、Base64、LCS Diff、JWT、KillPort
 ```
 
 ## 3. 模块抽象（`Module` Trait）
 
-每个工作区均实现 [src/modules/mod.rs](file:///Users/jasper/code/temp/x/src/modules/mod.rs) 中的 `Module` trait：
+每个工作区均实现 [src/modules/mod.rs](../src/modules/mod.rs) 中的 `Module` trait：
 
 - `handle_key` / `handle_mouse` / `handle_click`：处理键盘与命中区域点击。
 - `update`：消费属于自己的 `Action`，触发后台 `tokio::spawn`。

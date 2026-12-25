@@ -1,41 +1,5 @@
 use super::*;
 
-pub fn tar_first_file(bytes: &[u8]) -> Option<(String, &[u8])> {
-    let mut offset = 0usize;
-    while offset + 512 <= bytes.len() {
-        let header = &bytes[offset..offset + 512];
-        if header.iter().all(|b| *b == 0) {
-            break;
-        }
-        let field = |range: std::ops::Range<usize>| -> String {
-            let slice = &header[range];
-            let end = slice.iter().position(|b| *b == 0).unwrap_or(slice.len());
-            String::from_utf8_lossy(&slice[..end]).to_string()
-        };
-        let name = field(0..100);
-        let prefix = field(345..500);
-        let full_name = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let size_field = field(124..136);
-        let size = usize::from_str_radix(size_field.trim(), 8).unwrap_or(0);
-        let typeflag = header[156];
-        let data_start = offset + 512;
-        let data_end = data_start.checked_add(size)?;
-        if data_end > bytes.len() {
-            break;
-        }
-        if typeflag == b'0' || typeflag == 0 {
-            return Some((full_name, &bytes[data_start..data_end]));
-        }
-        let padded = size.div_ceil(512) * 512;
-        offset = data_start + padded;
-    }
-    None
-}
-
 pub fn compute_cpu_percent(stats: &Stats) -> f64 {
     let cpu_delta = stats
         .cpu_stats

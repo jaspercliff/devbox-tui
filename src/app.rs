@@ -53,6 +53,7 @@ impl App {
             session.docker_container_id.clone(),
             session.docker_sub_tab.as_deref(),
             session.docker_group_compose,
+            session.docker_connection.as_deref(),
         );
         let mut http = HttpModule::new();
         if session.http_workspace.as_deref() == Some(http.workspace.root.to_string_lossy().as_ref())
@@ -65,8 +66,18 @@ impl App {
                 &session.http_collapsed_folders,
             );
         }
+        if let Some(path) = session.git_repo_path.as_deref()
+            && crate::modules::git::client::is_git_repo(std::path::Path::new(path))
+        {
+            crate::modules::git::client::set_repo_dir(std::path::PathBuf::from(path));
+        }
         let mut git = GitModule::new(tx);
         git.restore_session(session.git_sub_tab.as_deref(), session.git_focus.as_deref());
+        git.restore_repos(session.git_repos.clone());
+        let current_repo = crate::modules::git::client::repo_dir()
+            .to_string_lossy()
+            .to_string();
+        git.register_repo(current_repo);
         let utils = UtilsModule::new();
         let mut todo = TodoModule::new();
         todo.restore_session(
@@ -121,6 +132,7 @@ impl App {
             docker_container_id: self.docker.session_container_id(),
             docker_sub_tab: Some(self.docker.sub_tab_key().to_string()),
             docker_group_compose: self.docker.group_by_compose,
+            docker_connection: Some(self.docker.active_connection.clone()),
             http_workspace: Some(self.http.workspace.root.to_string_lossy().to_string()),
             http_collection,
             http_method,
@@ -134,6 +146,12 @@ impl App {
             todo_board_selected,
             git_sub_tab: Some(git_sub_tab),
             git_focus: Some(git_focus),
+            git_repo_path: Some(
+                crate::modules::git::client::repo_dir()
+                    .to_string_lossy()
+                    .to_string(),
+            ),
+            git_repos: self.git.registered_repos.clone(),
             command_history: self.command_history.clone(),
         };
         crate::session::save(&session);
@@ -264,7 +282,7 @@ impl App {
             TelescopeTarget::DockerContainer(id) => {
                 self.active_tab = 1;
                 self.docker
-                    .restore_session(Some(id), Some("containers"), false);
+                    .restore_session(Some(id), Some("containers"), false, None);
             }
             TelescopeTarget::GitBranch(_name) => {
                 self.active_tab = 3;
