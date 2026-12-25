@@ -62,7 +62,7 @@ x self-update           # 下载、校验并自更新到最新版本（--check /
 | **Todo** 集合栏 / 看板列标题 / 看板条目 / 归档列表 | 切换焦点、选中集合、列或待办 | 进入看板 / 编辑待办标题 |
 | **Docker** 子标签 / 容器-镜像等列表行 / 详情页 Logs-Inspect-Stats | 切换子标签、选中行、切换详情页 | 编辑 / 执行当前项 |
 | **HTTP** 侧栏 Collections-History / 请求与响应标签 / Params-Headers-Form 行 / `▶ Send` 按钮 | 切换标签、选中行（双击编辑行）、发送请求 | URL 输入框进入编辑、Raw Body 进入编辑 |
-| **Git** Files/Branches/Log/Stashes 标签 / 列表行 / 详情窗格 | 切换子标签、选中并加载 Diff、切换焦点 | 分支：Checkout；文件：冲突菜单 |
+| **Git** Files/Branches/Log/Graph/Stashes/Worktrees 标签 / 列表行 / 详情窗格 | 切换子标签、选中并加载 Diff、切换焦点 | 分支：Checkout；文件：冲突菜单；Worktree：切换仓库 |
 | **Utils** 顶部工具标签 / 输入与输出窗格 / 端口列表 | 切换工具、切换焦点、选中端口 | 输入窗格进入编辑；端口列表触发 Kill 确认 |
 | 各模块确认 / 输入弹窗 | 点击按钮即确认或取消 | — |
 
@@ -76,7 +76,7 @@ x self-update           # 下载、校验并自更新到最新版本（--check /
 - Todo：当前集合、焦点、选中列与列表选中项
 - Docker：选中的容器、当前子标签、是否开启 Compose 分组
 - HTTP：工作区目录、侧栏选中的集合请求、当前请求的方法与 URL、侧栏焦点与折叠目录（如可用）
-- Git：当前子视图（Files / Branches / Log / Stashes）与焦点
+- Git：当前子视图（Files / Branches / Log / Graph / Stashes / Worktrees）、焦点、当前仓库路径与已注册的仓库列表
 - 命令行历史（在 `:` 模式下按 `↑` / `↓` 回溯）
 
 会话在退出时保存，并按 `session_save_secs` 自动落盘一次（`~/.devbox-tui/session.json`），意外退出也能恢复大部分状态。

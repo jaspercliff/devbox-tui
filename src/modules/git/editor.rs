@@ -19,7 +19,7 @@ pub fn run_hidden_editor_mode(args: &[String]) -> Option<Result<(), String>> {
 
 fn run_sequence_editor(args: &[String]) -> Result<(), String> {
     let (src, dst) = editor_paths(args)?;
-    std::fs::copy(&src, &dst).map(|_| ()).map_err(|e| {
+    std::fs::copy(src, dst).map(|_| ()).map_err(|e| {
         format!(
             "Failed to copy rebase todo from {} to {}: {e}",
             src.display(),

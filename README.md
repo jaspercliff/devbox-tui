@@ -16,10 +16,10 @@
 | **1. Todo** | 集合侧栏 + 未开始 / 进行中 / 已完成三列看板 + 归档，支持标签、搜索、提醒与重复提醒、Markdown 导出和自动归档 | [Todo 使用说明](docs/modules/todo.md) |
 | **2. Docker** | 容器 / 镜像 / 网络 / 卷管理，实时日志、Inspect、资源统计、Compose 分组、Prune、交互 Shell、从容器拷文件、创建并运行容器 | [Docker 使用说明](docs/modules/docker.md) |
 | **3. HTTP** | 直接读写 OpenCollection 1.0 YAML 工作区，目录树、多环境 `{{var}}` 替换、响应高亮与搜索、`:extract` 自动提取变量 | [HTTP 使用说明](docs/modules/http.md) · [进阶指南](docs/http-guide.md) |
-| **4. Git** | Files / Branches / Log / Stashes，暂存与提交、分支与 Pull/Push、语法高亮分页 Diff、Stash 管理、冲突解决入口 | [Git 使用说明](docs/modules/git.md) |
+| **4. Git** | Files / Branches / Log / Graph / Stashes / Worktrees，暂存与提交、行级暂存与 blame、交互式 rebase、cherry-pick / revert、图形化 log、多仓库与 worktree 切换、语法高亮分页 Diff、Stash 管理、冲突解决入口 | [Git 使用说明](docs/modules/git.md) |
 | **5. Utils** | JSON 格式化 / 压缩、Base64 编解码、文本 Diff、JWT 解码、KillPort 端口进程管理 | [Utils 使用说明](docs/modules/utils.md) |
 
-另支持 `Ctrl+P` 全局模糊搜索和 `:` 命令模式；各模块会基于启动时的工作目录生效（Git 读取当前仓库，HTTP 自动发现 OpenCollection 工作区）。
+另支持 `Ctrl+P` 全局模糊搜索和 `:` 命令模式；各模块会基于启动时的工作目录生效（Git 读取当前仓库并可在运行期切换仓库 / worktree，HTTP 自动发现 OpenCollection 工作区）。
 
 ## 快速开始
 

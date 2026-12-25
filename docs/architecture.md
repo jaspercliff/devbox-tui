@@ -29,7 +29,7 @@ src/
     ├── todo/          # Todo 列表、看板、提醒与归档
     ├── docker/        # Bollard Docker 容器/Compose/镜像/网络/卷/Stats/Exec
     ├── http/          # Reqwest 客户端、OpenCollection YAML 工作区、目录树、多环境
-    ├── git/           # 异步 git CLI、Diff 分页高亮、Stash、冲突解决
+    ├── git/           # 异步 git CLI、Diff 分页高亮、行级暂存、blame、图形 log、交互式 rebase、多仓库/worktree、Stash、冲突解决
     └── utils/         # JSON、Base64、LCS Diff、JWT、KillPort
 ```
 

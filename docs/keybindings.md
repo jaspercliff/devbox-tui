@@ -73,6 +73,14 @@
 - `:commit` / `:commit <消息>`：打开提交弹窗或直接提交
 - `:branch <名称>`：创建并切换到新分支（Branches 视图也可按 `n`）
 - `:pull` / `:push`：拉取 / 推送
+- `:graph` / `:g`、`:worktrees` / `:wt`：切到 Graph / Worktrees 视图
+- `:repo <路径>`、`:worktree switch <路径>`：切换仓库 / worktree
+- `:worktree <路径> [分支]` / `:worktree remove <路径>`：新增 / 删除 worktree
+- `:blame [路径]` / `:hunk [路径]`：行级 blame / 行级暂存
+- `:rebase` / `:rebase -i` / `:rebase <hash>`：交互式 rebase
+- `:cherry-pick [hash]` / `:revert [hash]`：cherry-pick / revert
+
+> Git 模块完整键位（含 `F/B/L/G/S/W`、`h` 行级暂存、`b` blame、`Y/R/i`、rebase todo 弹窗）见 [Git 使用说明](modules/git.md)。
 
 ### Utils (`5`)
 

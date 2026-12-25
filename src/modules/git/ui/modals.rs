@@ -1,4 +1,4 @@
-use super::super::click_kind;
+use super::super::{click_kind, constants::TITLE_REBASE_TODO};
 use crate::click::{self, Click};
 use crate::theme;
 use ratatui::{
@@ -443,7 +443,7 @@ pub(super) fn render_interactive_rebase_modal(
         .border_style(Style::default().fg(theme::magenta()))
         .style(Style::default().bg(theme::bg_float()))
         .title(Span::styled(
-            " ◈ Interactive Rebase ",
+            TITLE_REBASE_TODO,
             Style::default()
                 .fg(theme::magenta())
                 .add_modifier(Modifier::BOLD),

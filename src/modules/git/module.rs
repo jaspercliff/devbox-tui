@@ -819,7 +819,7 @@ impl GitModule {
             GitInputMode::RewordPrompt {
                 base,
                 items,
-                selected,
+                selected: _,
                 buffer,
                 index,
             } => {
