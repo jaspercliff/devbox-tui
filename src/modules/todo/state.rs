@@ -222,6 +222,7 @@ pub fn parse_reminder_input(input: &str) -> Result<chrono::NaiveDateTime, String
     Err("时间格式无效，请使用 YYYY-MM-DD HH:MM 或 HH:MM".to_string())
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(super) fn applescript_string(s: &str) -> String {
     let flat = s.replace(['\n', '\r'], " ");
     format!("\"{}\"", flat.replace('\\', "\\\\").replace('"', "\\\""))
