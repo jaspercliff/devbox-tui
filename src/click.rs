@@ -19,7 +19,6 @@ pub enum Click {
     Tab(usize),
     CloseHelp,
     DismissToast,
-    ToggleHelp,
     CommandMode,
     /// A modal overlay: swallows clicks so widgets underneath are not hit.
     ModalOverlay,

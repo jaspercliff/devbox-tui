@@ -16,16 +16,11 @@ use crate::theme;
 
 pub fn render_todo(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
     module.last_area = area;
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(0), Constraint::Length(1)])
-        .split(area);
-
     let sidebar_w = sidebar_width(area.width);
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(sidebar_w), Constraint::Min(0)])
-        .split(chunks[0]);
+        .split(area);
 
     render_sidebar(module, frame, body[0]);
     if module.is_board() {
@@ -33,7 +28,6 @@ pub fn render_todo(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
     } else {
         render_list(module, frame, body[1]);
     }
-    render_footer(module, frame, chunks[1]);
     render_modal(module, frame, area);
 }
 
@@ -928,36 +922,6 @@ fn render_list(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
             );
             y = y.saturating_add(visible);
         }
-    }
-}
-
-fn render_footer(module: &TodoModule, frame: &mut Frame, area: Rect) {
-    let (hint, color) = match module.filter.is_empty() {
-        false => (
-            format!(
-                "{UI_FILTER_FOOTER_PREFIX}{}{UI_FILTER_FOOTER_MID}",
-                module.filter
-            ),
-            theme::yellow(),
-        ),
-        true => (default_footer_hint(module), theme::fg_muted()),
-    };
-    let line = truncate_width(&hint, area.width as usize);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(line, Style::default().fg(color)))),
-        area,
-    );
-}
-
-fn default_footer_hint(module: &TodoModule) -> String {
-    if module.space_pending {
-        LEADER_HINT_FULL.trim_start().to_string()
-    } else if module.focus == TodoFocus::Sidebar {
-        FOOTER_SIDEBAR_HINT.trim_start().to_string()
-    } else if matches!(module.current_entry(), SidebarEntry::Archive) {
-        FOOTER_ARCHIVE_HINT.trim_start().to_string()
-    } else {
-        format!("{}{FOOTER_BRANCH_HINT}", FOOTER_BOARD_HINT.trim_start())
     }
 }
 

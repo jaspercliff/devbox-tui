@@ -26,12 +26,6 @@ struct Toast {
     ttl_ticks: u8,
 }
 
-const LUALINE_HINTS_PREFIX: &str = "  │  ";
-const LUALINE_HINT_GAP: &str = "  ";
-const HELP_HINT_SUFFIX: &str = ":help";
-const CMD_HINT_SUFFIX: &str = ":cmd";
-const QUIT_HINT_SUFFIX: &str = ":quit";
-
 pub struct App {
     pub should_quit: bool,
     pub active_tab: usize,
@@ -480,7 +474,6 @@ impl App {
                 }
                 Click::CloseHelp => self.show_help = false,
                 Click::DismissToast => self.toast = None,
-                Click::ToggleHelp => self.show_help = !self.show_help,
                 Click::CommandMode => {
                     if !self.command_mode {
                         self.command_mode = true;
@@ -661,53 +654,6 @@ impl App {
             ));
         }
 
-        let prefix_width: u16 = spans
-            .iter()
-            .map(|s| {
-                s.content
-                    .chars()
-                    .map(|c| if c.is_ascii() { 1 } else { 2 })
-                    .sum::<usize>()
-            })
-            .sum::<usize>() as u16;
-        let km = &crate::config::get().keymap;
-        let help_hint = format!("{}{HELP_HINT_SUFFIX}", km.help.label());
-        let cmd_hint = format!("{}{CMD_HINT_SUFFIX}", km.command.label());
-        let quit_hint = format!("{}{QUIT_HINT_SUFFIX}", km.quit.label());
-        let hints = format!(
-            "{LUALINE_HINTS_PREFIX}{help_hint}{LUALINE_HINT_GAP}{cmd_hint}{LUALINE_HINT_GAP}{}{LUALINE_HINT_GAP}{quit_hint}",
-            km.tabs_hint()
-        );
-        let prefix_chars = LUALINE_HINTS_PREFIX.chars().count() as u16;
-        let gap_chars = LUALINE_HINT_GAP.chars().count() as u16;
-        let help_x = area.x + prefix_width.saturating_add(prefix_chars).min(area.width);
-        let help_width = help_hint.chars().count() as u16;
-        click::add(
-            Rect {
-                x: help_x,
-                y: area.y,
-                width: help_width,
-                height: area.height,
-            },
-            Click::ToggleHelp,
-        );
-        click::add(
-            Rect {
-                x: help_x.saturating_add(help_width + gap_chars),
-                y: area.y,
-                width: cmd_hint.chars().count() as u16,
-                height: area.height,
-            },
-            Click::CommandMode,
-        );
-
-        spans.push(Span::styled(
-            hints,
-            Style::default()
-                .bg(theme::bg_surface())
-                .fg(theme::fg_muted()),
-        ));
-
         let bar = Paragraph::new(Line::from(spans)).style(Style::default().bg(theme::bg_surface()));
         frame.render_widget(bar, area);
     }
@@ -728,29 +674,7 @@ impl App {
                 ),
             ])
         } else {
-            let mut spans = Vec::new();
-            for (i, (key, desc)) in self
-                .current_module()
-                .keybindings()
-                .iter()
-                .take(7)
-                .enumerate()
-            {
-                if i > 0 {
-                    spans.push(Span::styled("  ", Style::default().fg(theme::fg_muted())));
-                }
-                spans.push(Span::styled(
-                    *key,
-                    Style::default()
-                        .fg(theme::magenta())
-                        .add_modifier(Modifier::BOLD),
-                ));
-                spans.push(Span::styled(
-                    format!(":{desc}"),
-                    Style::default().fg(theme::fg_muted()),
-                ));
-            }
-            Line::from(spans)
+            Line::default()
         };
 
         frame.render_widget(

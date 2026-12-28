@@ -23,7 +23,6 @@ pub const KEY_BRANCH_LABEL: &str = "Space b/B";
 pub const KEY_BRANCH_DESC: &str = "生成Git分支名";
 pub const CMD_BRANCH: &str = "branch";
 pub const CMD_GIT_BRANCH: &str = "gitbranch";
-pub const FOOTER_BRANCH_HINT: &str = " · Space b 分支";
 
 // ── Branch name generation ─────────────────────────────────────────────────
 pub const DEFAULT_BRANCH_PREFIX: &str = "feat";
@@ -539,10 +538,6 @@ pub const CORRUPT_BACKUP_SUFFIX: &str = "corrupt";
 pub const MSG_CORRUPT_STORE_PREFIX: &str = "todos.json 解析失败，原文件已备份到 ";
 pub const MSG_CORRUPT_STORE_BACKUP_FAILED: &str = "todos.json 解析失败，且备份原文件失败";
 pub const LEADER_HINT_FULL: &str = " leader：h/l 换列 · j/k 排序 · a 归档 · r 提醒 · t 标签 · e 导出 · i 导入 · v 归档视图 · b 分支 · m 移动 · p 优先级 · D 截止 · d 详情 · n 备注 · s 子任务 · q 重复 · f 分支待办";
-pub const FOOTER_ARCHIVE_HINT: &str = " j/k 选择 · i/Enter 恢复 · x/[Space x] · dd 直接删 · Space c 清空 · Space v 返回 · / 过滤 · Tab 集合";
-pub const FOOTER_SIDEBAR_HINT: &str =
-    " j/k 选集合 · Enter/l 列表 · o 新建 · i 重命名 · dd/x 删除 · u 撤销 · / 过滤";
-pub const FOOTER_BOARD_HINT: &str = " h/l 切列 · Space h/l 移动 · / 过滤 · o 新建 · i 编辑 · dd 删除 · u 撤销 · v 多选 · Space r 提醒";
 
 pub const BOARD_EMPTY_PLACEHOLDER: &str = "  (空)";
 pub const BOARD_DROP_MARKER: &str = " ▸ ─── 放到这里 ───";
@@ -733,8 +728,6 @@ pub const UI_EMPTY_COLLECTION_HINT_PREFIX: &str = "   按 n 在「";
 pub const UI_EMPTY_COLLECTION_HINT_SUFFIX: &str = "」中新建待办";
 pub const UI_EMPTY_ARCHIVE_TITLE: &str = " ✦ 归档是空的";
 pub const UI_EMPTY_ARCHIVE_HINT: &str = "   完成超过 7 天的待办会自动归档到这里";
-pub const UI_FILTER_FOOTER_PREFIX: &str = "  过滤 /";
-pub const UI_FILTER_FOOTER_MID: &str = "：仅显示匹配待办，/ 修改 · Esc 清除";
 pub const UI_NEW_TODO_TITLE: &str = " ✎ 新建待办 ";
 pub const UI_NEW_TODO_PLACEHOLDER: &str = "输入待办标题...";
 pub const UI_EDIT_TODO_TITLE: &str = " ✎ 编辑待办 ";
