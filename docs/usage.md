@@ -1,0 +1,95 @@
+# 使用指南
+
+## 启动
+
+```bash
+xdeck              # 恢复上次会话
+xdeck docker       # 直接进入 Docker 模块（支持 todo|docker|http|git|utils 或 1-5）
+x http                  # 使用短命令直接进入 HTTP 模块
+xdeck --help       # 查看命令行帮助
+x --version             # 查看版本（xdeck <version>）
+x --check-update        # 检查 GitHub 最新 release
+x self-update           # 下载、校验并自更新到最新版本（--check / --force）
+```
+
+启动时会在后台检查一次新版本（默认每 24 小时最多请求一次，结果通过 Toast 提示，可在配置或环境变量中关闭），详见 [配置文档](configuration.md#配置文件)。
+
+> 模块会基于启动时所在的工作目录工作：Git 模块读取当前目录所在仓库，从容器拷文件默认保存到启动目录；HTTP 模块若配置了 `http_work_dir`（或 `XDECK_HTTP_WORK_DIR`）则固定打开该目录、无需切换到集合目录，否则自动发现当前目录或上级目录中的 OpenCollection。未配置固定工作目录时建议在目标仓库 / 请求集合目录中启动。
+
+## 模块文档
+
+| 模块 | 文档 |
+| --- | --- |
+| `1` Todo | [Todo 待办与集合](modules/todo.md) |
+| `2` Docker | [Docker](modules/docker.md) |
+| `3` HTTP | [HTTP 客户端](modules/http.md) · [进阶指南](http-guide.md) |
+| `4` Git | [Git](modules/git.md) |
+| `5` Utils | [Utils 常用工具](modules/utils.md) |
+
+更详细的键位与 `:` 命令参见 [键位与命令完整手册](keybindings.md)。
+
+## 全局键位
+
+| 按键 | 作用 |
+| --- | --- |
+| `1`–`5` | 切换标签页：todo / docker / http / git / utils |
+| `Ctrl+P` | 打开 Telescope 全局模糊搜索（跨 Tabs / HTTP 请求与历史 / Docker 容器 / Git 分支与文件 / Todo 待办 / Utils 工具跳转） |
+| `:` | 命令模式（如 `:q`、`:add 标题`、`:pull nginx`、`:send`、`:commit msg`），`↑`/`↓` 回溯历史命令 |
+| `?` | 打开 / 关闭帮助浮窗（按当前标签 + 焦点动态显示可用键位） |
+| `q` / `Ctrl+C` | 退出（自动保存会话） |
+| `Ctrl+h/j/k/l` | 在模块内窗格之间移动焦点 |
+| `Esc` | 取消当前输入 / 弹窗 / 过滤（Todo 正常模式下清除标题过滤） |
+
+上表中的全局键位（除保底退出的 `Ctrl+C`）均可在 `~/.xdeck/config.json` 的 `keymap` 中覆盖，状态栏与帮助浮窗会自动显示当前键位；详见[配置与数据文件](configuration.md#全局键位配置)。
+
+## Telescope 全局搜索（`Ctrl+P`）
+
+| 按键 | 作用 |
+| --- | --- |
+| 输入字符 | 多关键词空格分词模糊过滤 |
+| `↑` / `↓` / `Ctrl+j` / `Ctrl+k` | 上下移动候选 |
+| `Enter` | 跳转到选中目标（自动切换 Tab 并定位条目：Git 分支/文件、HTTP 历史、Todo 待办等） |
+| `Esc` | 关闭浮窗 |
+
+## 鼠标操作
+
+界面上的元素都可以直接用鼠标点击：
+
+| 区域 | 单击 | 双击 |
+| --- | --- | --- |
+| 顶部标签栏 `1:todo` … `5:utils` | 切换标签页 | — |
+| 底部状态栏 `?` / `:` | 打开帮助 / 进入命令模式 | — |
+| 右下角提示（toast） | 关闭提示 | — |
+| 弹窗遮罩 | 下层控件不响应点击 | — |
+| **Todo** 集合栏 / 看板列标题 / 看板条目 / 归档列表 | 切换焦点、选中集合、列或待办 | 进入看板 / 编辑待办标题 |
+| **Docker** 子标签 / 容器-镜像-网络-卷-Compose 列表行 / 详情页 Logs-Inspect-Stats | 切换子标签、选中行（Compose 行加载项目日志）、切换详情页 | 编辑 / 执行当前项 |
+| **Docker** 文件浏览器条目 / 弹窗按钮（Copy、Goto、Compose 项目操作）/ 连接选择器行 | 选中文件条目、触发拷贝或路径跳转、执行项目操作、选中连接 | — |
+| **HTTP** 侧栏 Collections-History / 请求与响应标签 / Params-Headers-Form 行 / `▶ Send` 按钮 | 切换标签、选中行（双击编辑行）、发送请求 | URL 输入框进入编辑、Raw Body 进入编辑 |
+| **Git** Files/Branches/Log/Stashes/Worktrees 标签 / 列表行 / 详情窗格 / 提交信息框 | 切换子标签、选中并加载 Diff、切换焦点；Log 详情中点击变更文件显示该文件对比；Stashes 详情点击文件树查看单文件 diff；Files 视图点击 `Commit Message` 框聚焦输入 | 分支：Checkout；文件：冲突菜单；Worktree：切换仓库；Stashes 文件树：查看文件 diff |
+| **Utils** 顶部工具标签 / 输入与输出窗格 / 端口列表 | 切换工具、切换焦点、选中端口 | 输入窗格进入编辑；端口列表触发 Kill 确认 |
+| 各模块确认 / 输入弹窗 | 点击按钮即确认或取消 | — |
+
+看板中的待办仍支持按住左键拖拽到任意位置 / 列。
+
+## 会话恢复
+
+退出后再次启动会回到上次的状态：
+
+- 停留在哪个标签页（`1`–`5`）
+- Todo：当前集合、焦点、选中列与列表选中项（在 Git 仓库中启动时会确保归档下方存在该仓库的独立集合，并始终默认选中它（上次停留在其它集合 / 其它仓库集合时也一样））
+- Docker：选中的容器、当前子标签、是否开启 Compose 分组、当前 Docker 连接（context / Podman / 远程后端）
+- HTTP：工作区目录、侧栏选中的集合请求、当前请求的方法与 URL、侧栏焦点与折叠目录（如可用）；会话按 `http_workspace` 隔离，换到别的集合目录不会恢复上一个工作区的编辑状态
+- Git：当前子视图（Files / Branches / Log / Stashes / Worktrees）、Log 显示方式（Graph / 列表）、焦点（列表 / 详情 / 提交信息框）、目录分组开关与折叠目录、当前仓库路径与已注册的仓库列表
+- 命令行历史（在 `:` 模式下按 `↑` / `↓` 回溯）
+
+会话在退出时保存，并按 `session_save_secs` 自动落盘一次（`~/.xdeck/session.json`），意外退出也能恢复大部分状态。
+
+## 已知限制
+
+- Docker 模块需要当前所选后端可访问（本机 daemon、Podman socket 或远程 context）；连接不可用时页面会显示 Disconnected，按 `Space r` 重试或按 `Space b` 切换连接。
+- 容器文件浏览器（`Space f`）拷贝目标固定为启动时所在的工作目录，若目标位置已存在同名文件会中止拷贝并报错（避免覆盖）；tar 流中的符号链接、设备文件等非普通文件条目不会写出。
+- 运行容器（`Space N`）不会自动拉取镜像，镜像不存在时请先用 `Space p` 拉取。
+- Git 的 Pull / Push 依赖本机已配置好的 git 凭据与远端。
+- HTTP 模块仅支持 OpenCollection 1.0 YAML 工作区，不提供导入 / 导出或与 Bruno / Postman 同步；在包含多个集合的父目录启动时，子集合最多向下扫描两层。
+- 剪贴板复制依赖系统命令：macOS 使用 `pbcopy`，Linux 使用 `xclip`（X11）；Wayland 或未安装相应工具的环境可能复制失败。
+- 系统桌面通知依赖 `osascript`（macOS）或 `notify-send`（Linux）；缺少时仅显示应用内提醒。
