@@ -1069,12 +1069,6 @@ impl TodoModule {
             KeyCode::Char(KEY_MULTI) => self.toggle_multi_selected(tx),
             KeyCode::Char(' ') => {
                 self.space_pending = true;
-                let hint = if self.multi_selected.is_empty() {
-                    LEADER_HINT_FULL
-                } else {
-                    MSG_BATCH_HINT
-                };
-                Self::notify(tx, hint.trim_start().to_string(), false);
             }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.clear_multi();

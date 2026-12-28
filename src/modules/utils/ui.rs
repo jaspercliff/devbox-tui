@@ -10,6 +10,9 @@ use super::{PortConfirm, UtilsFocus, UtilsModule, UtilsSubTab, click_kind, tools
 use crate::click::{self, Click};
 use crate::theme;
 
+const STATUS_INSERT: &str = "INSERT";
+const EMPTY_JWT_HINT: &str = "Paste a JWT token above.";
+
 pub fn render_utils(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -81,7 +84,7 @@ fn render_sub_header(module: &UtilsModule, frame: &mut Frame, area: Rect) {
         };
         spans.push(sep);
         spans.push(Span::styled(
-            format!(" Variant: {mode_str} (Space u) "),
+            format!(" Variant: {mode_str} "),
             Style::default()
                 .bg(theme::bg_highlight())
                 .fg(theme::cyan())
@@ -123,19 +126,9 @@ fn render_json_tool(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
     let right_active = module.focus == UtilsFocus::InputBOrOutput;
 
     let left_title = if module.insert_mode && left_active {
-        pane_title(
-            "✎",
-            "JSON Input",
-            theme::cyan(),
-            Some("INSERT · Esc to format"),
-        )
+        pane_title("✎", "JSON Input", theme::cyan(), Some(STATUS_INSERT))
     } else {
-        pane_title(
-            "✎",
-            "JSON Input",
-            theme::cyan(),
-            Some("i:Edit  =:Format  Space m:Minify"),
-        )
+        pane_title("✎", "JSON Input", theme::cyan(), None)
     };
 
     let left_block = theme::panel_block(left_active).title(left_title);
@@ -148,7 +141,7 @@ fn render_json_tool(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
         "✦",
         "Formatted Output",
         theme::green(),
-        Some("y:Copy"),
+        None,
     ));
 
     if let Some(err) = &module.json_error {
@@ -183,14 +176,9 @@ fn render_base64_tool(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
     let right_active = module.focus == UtilsFocus::InputBOrOutput;
 
     let left_title = if module.insert_mode && left_active {
-        pane_title("✎", "Input", theme::cyan(), Some("INSERT · Esc to finish"))
+        pane_title("✎", "Input", theme::cyan(), Some(STATUS_INSERT))
     } else {
-        pane_title(
-            "✎",
-            "Input",
-            theme::cyan(),
-            Some("i:Edit  Space e:Encode  Space d:Decode"),
-        )
+        pane_title("✎", "Input", theme::cyan(), None)
     };
 
     let left_block = theme::panel_block(left_active).title(left_title);
@@ -199,12 +187,8 @@ fn render_base64_tool(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
     module.b64_input.set_cursor_line_style(Style::default());
     frame.render_widget(&module.b64_input, panes[0]);
 
-    let right_block = theme::panel_block(right_active).title(pane_title(
-        "✦",
-        "Output",
-        theme::green(),
-        Some("y:Copy"),
-    ));
+    let right_block =
+        theme::panel_block(right_active).title(pane_title("✦", "Output", theme::green(), None));
 
     if let Some(err) = &module.b64_error {
         let p = Paragraph::new(err.as_str())
@@ -241,19 +225,14 @@ fn render_diff_tool(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
     let diff_active = module.focus == UtilsFocus::DiffOutput;
 
     let a_title = if module.insert_mode && a_active {
-        pane_title(
-            "A",
-            "Original",
-            theme::yellow(),
-            Some("INSERT · Esc to diff"),
-        )
+        pane_title("A", "Original", theme::yellow(), Some(STATUS_INSERT))
     } else {
-        pane_title("A", "Original", theme::yellow(), Some("i:Edit"))
+        pane_title("A", "Original", theme::yellow(), None)
     };
     let b_title = if module.insert_mode && b_active {
-        pane_title("B", "Modified", theme::cyan(), Some("INSERT · Esc to diff"))
+        pane_title("B", "Modified", theme::cyan(), Some(STATUS_INSERT))
     } else {
-        pane_title("B", "Modified", theme::cyan(), Some("i:Edit"))
+        pane_title("B", "Modified", theme::cyan(), None)
     };
 
     module
@@ -307,10 +286,6 @@ fn render_diff_tool(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
                 .fg(theme::bg())
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            " · j/k/gg/G:Scroll  y:Copy ",
-            Style::default().fg(theme::fg_muted()),
-        ),
     ]);
     let diff_block = theme::panel_block(diff_active).title(diff_title);
 
@@ -360,19 +335,9 @@ fn render_jwt_tool(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
     let bot_active = module.focus != UtilsFocus::InputA;
 
     let top_title = if module.insert_mode && top_active {
-        pane_title(
-            "✎",
-            "JWT Token",
-            theme::cyan(),
-            Some("INSERT · Esc to decode"),
-        )
+        pane_title("✎", "JWT Token", theme::cyan(), Some(STATUS_INSERT))
     } else {
-        pane_title(
-            "✎",
-            "JWT Token",
-            theme::cyan(),
-            Some("i:Paste/Edit  Space r:Decode  Space c:Clear"),
-        )
+        pane_title("✎", "JWT Token", theme::cyan(), None)
     };
 
     module
@@ -385,7 +350,7 @@ fn render_jwt_tool(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
         "✦",
         "Decoded Header & Payload",
         theme::green(),
-        Some("y:Copy JSON"),
+        None,
     ));
 
     if let Some(err) = &module.jwt_error {
@@ -398,7 +363,7 @@ fn render_jwt_tool(module: &mut UtilsModule, frame: &mut Frame, area: Rect) {
     }
 
     let Some(decoded) = &module.jwt_decoded else {
-        let p = Paragraph::new("Paste a JWT token above and press Space r to decode.")
+        let p = Paragraph::new(EMPTY_JWT_HINT)
             .style(Style::default().fg(theme::fg_muted()))
             .block(bot_block);
         frame.render_widget(p, v_chunks[1]);
@@ -524,11 +489,6 @@ fn render_killport_tool(module: &mut UtilsModule, frame: &mut Frame, full_area: 
                     theme::fg()
                 })
                 .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("   │   ", Style::default().fg(theme::border_inactive())),
-        Span::styled(
-            "/:Filter  Space r:Refresh  x:Kill PID  Space X:Kill -9  Space K:Kill All",
-            Style::default().fg(theme::fg_muted()),
         ),
     ]);
 

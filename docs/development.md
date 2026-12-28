@@ -23,7 +23,8 @@ cargo test --all-targets
 
 ```text
 src/
-  main.rs          CLI 参数解析、事件循环（tokio current_thread）、ExecShell 挂起 / 恢复
+  main.rs          入口、事件循环（tokio current_thread）、ExecShell 挂起 / 恢复
+  cli.rs           顶层 CLI 参数解析（模块直达 / update / api / 隐藏 Git 编辑器）与帮助文本
   app.rs           标签页、全局键位、状态栏、帮助、Toast、会话读写
   action.rs        全局与各模块 Action 枚举
   click.rs         鼠标点击 / 双击命中区域跟踪
@@ -33,7 +34,7 @@ src/
   storage.rs       ~/.xdeck 路径与原子写入
   theme.rs         TokyoNight 配色与圆角面板 / 胶囊等公共样式
   tui.rs           终端初始化 / 恢复、panic hook
-  update.rs        启动版本检查、self-update 下载与 SHA-256 校验
+  update.rs        启动版本检查、`x update` 下载与 SHA-256 校验
   modules/
     mod.rs         Module trait
     todo/          集合侧栏（用户集合 / 归档 / 归档下方独立 Git 仓库分组）+ 三列状态看板 + 归档 + 提醒 / 导出 + Git 联动（git_bridge.rs 纯命名规则、constants.rs 常量、logic/branch.rs 仓库集合与分支生成）

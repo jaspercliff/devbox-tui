@@ -28,15 +28,7 @@ pub(crate) fn render_sidebar(module: &mut HttpModule, frame: &mut Frame, area: R
     );
 
     let active = module.focus == HttpFocus::Sidebar;
-    let show_hint = active && area.height > 4;
-    let list_area = if show_hint {
-        Rect {
-            height: area.height - 1,
-            ..area
-        }
-    } else {
-        area
-    };
+    let list_area = area;
 
     let mut title = Line::from(vec![
         Span::raw(" "),
@@ -285,21 +277,5 @@ pub(crate) fn render_sidebar(module: &mut HttpModule, frame: &mut Frame, area: R
 
             frame.render_stateful_widget(list, list_area, &mut module.history_state);
         }
-    }
-
-    if show_hint {
-        let hint = match module.sidebar_tab {
-            SidebarTab::Collections => " /:Filter a:New A:Dir Space w:Save dd/x:Del ↵:Open",
-            SidebarTab::History => " /:Filter  dd/x:Del  Enter:Load  Space s:Send",
-        };
-        let hint_area = Rect {
-            y: area.y + area.height - 1,
-            height: 1,
-            ..area
-        };
-        frame.render_widget(
-            Paragraph::new(Span::styled(hint, Style::default().fg(theme::fg_muted()))),
-            hint_area,
-        );
     }
 }

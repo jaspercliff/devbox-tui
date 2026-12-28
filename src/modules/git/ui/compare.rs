@@ -173,7 +173,7 @@ pub(super) fn render_compare(module: &mut GitModule, frame: &mut Frame, area: Re
         CMP_TITLE_COMPARE,
         theme::green(),
         format!(
-            " {CMP_TITLE_SEP} {} {CMP_ROWS_UNIT} {CMP_TITLE_SEP} {CMP_HINT}{}",
+            " {CMP_TITLE_SEP} {} {CMP_ROWS_UNIT}{}",
             module.compare_rows.len(),
             scroll_position_hint(module)
         ),
@@ -417,9 +417,8 @@ pub(super) fn render_conflict(module: &mut GitModule, frame: &mut Frame, area: R
         CMP_TITLE_CONFLICT,
         theme::orange(),
         format!(
-            " {CMP_TITLE_SEP} {} {CMP_TITLE_SEP} {} {CMP_TITLE_SEP} {CONFLICT_HUNK_HINT}{hunk_info}{}",
+            " {CMP_TITLE_SEP} {} {CMP_TITLE_SEP} {line_count}{hunk_info}{}",
             path,
-            line_count,
             scroll_position_hint(module)
         ),
     ));

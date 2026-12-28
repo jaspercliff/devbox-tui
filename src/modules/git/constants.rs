@@ -6,9 +6,9 @@ pub const ENV_GIT_SEQUENCE_EDITOR: &str = "GIT_SEQUENCE_EDITOR";
 pub const ENV_GIT_EDITOR: &str = "GIT_EDITOR";
 pub const EDITOR_NOOP: &str = "true";
 
-// ── Hidden CLI modes used as Git editors ───────────────────────────────────
-pub const CLI_GIT_SEQUENCE_EDITOR: &str = "--git-sequence-editor";
-pub const CLI_GIT_MESSAGE_EDITOR: &str = "--git-message-editor";
+// ── Hidden Git editor messages ─────────────────────────────────────────────
+pub const MSG_MISSING_EDITOR_SOURCE: &str = "Missing editor source path";
+pub const MSG_MISSING_EDITOR_TARGET: &str = "Missing editor target path";
 
 // ── Git command argument lists ─────────────────────────────────────────────
 pub const CMD_TOPLEVEL: &[&str] = &["rev-parse", "--show-toplevel"];
@@ -56,6 +56,7 @@ pub const CMD_REV_PARSE_SPEC: &[&str] = &["rev-parse"];
 pub const CMD_WORKTREE_ADD: &[&str] = &["worktree", "add"];
 pub const CMD_WORKTREE_REMOVE: &[&str] = &["worktree", "remove"];
 pub const CMD_ADD: &[&str] = &["add", "--"];
+pub const CMD_ADD_ALL_PATH: &[&str] = &["add", "-A", "--"];
 pub const CMD_ADD_ALL: &[&str] = &["add", "-A"];
 pub const CMD_RESET_PATH: &[&str] = &["reset", "HEAD", "--"];
 pub const CMD_RESET_ALL: &[&str] = &["reset"];
@@ -207,6 +208,7 @@ pub const ERR_PATCH_EMPTY: &str = "No patch generated";
 pub const ERR_DETAIL_PREFIX: &str = "Error: ";
 pub const MSG_HUNK_STAGING: &str = "Hunk staging: {path} ({hunks} hunks)";
 pub const MSG_NO_CONFLICTS: &str = "No conflicted files to resolve";
+pub const ERR_DIR_HAS_CONFLICTS: &str = "Cannot stage a directory containing conflicted files";
 pub const MSG_PULLING: &str = "Running git pull...";
 pub const MSG_PUSHING: &str = "Running git push...";
 pub const PH_NAME: &str = "{name}";
@@ -270,7 +272,6 @@ pub const CMP_TITLE_RESULT: &str = "Result";
 pub const CMP_TITLE_THEIRS: &str = "Theirs";
 pub const CMP_TITLE_CONFLICT: &str = "Merge Conflict";
 pub const CMP_TITLE_COMPARE: &str = "Side-by-side Diff";
-pub const CMP_HINT: &str = "j/k:scroll ←/→:hscroll n/N:page";
 pub const CMP_HSCROLL_STEP: u16 = 4;
 pub const CMP_HSCROLL_PAGE_STEP: u16 = 16;
 pub const CMP_HSCROLL_MOUSE_STEP: u16 = 4;
@@ -301,7 +302,6 @@ pub const TREE_INDENT: &str = "  ";
 pub const TREE_ROOT_DIR_LABEL: &str = "(root)";
 pub const TREE_MODE_FLAT: &str = "Flat";
 pub const TREE_MODE_GROUPED: &str = "Dirs";
-pub const TREE_HINT: &str = "T:Dirs/Flat";
 pub const ICON_FILES: &str = "±";
 pub const LABEL_CHANGED_FILES: &str = "Changed Files";
 pub const HINT_CLEAN_TREE: &str = "工作区干净，没有改动";
@@ -375,15 +375,12 @@ pub const TITLE_LOG_GRAPH: &str = "Git Log";
 pub const ICON_LOG_LIST: &str = "◈";
 pub const LOG_EMPTY_LIST_HINT: &str = "没有提交记录";
 pub const LOG_EMPTY_GRAPH_HINT: &str = "没有图形化提交记录";
-pub const LOG_MODE_HINT_LIST: &str = "v:Graph i:Rebase y:Cherry-pick R:Revert";
-pub const LOG_MODE_HINT_GRAPH: &str = "v:List i:Rebase y:Cherry-pick R:Revert";
 pub const MSG_LOG_MODE_LIST: &str = "Log view: List";
 pub const MSG_LOG_MODE_GRAPH: &str = "Log view: Graph";
 pub const CMD_LOG_TAB: &str = "log";
 pub const CMD_LOG_TAB_ALIAS: &str = "lg";
 pub const ICON_LOG_FILES: &str = "▤";
 pub const LABEL_LOG_FILES: &str = "Commit Files";
-pub const LOG_FILES_HINT: &str = "j/k·click";
 pub const LOG_FILES_EMPTY_HINT: &str = "该提交没有变更文件";
 pub const LABEL_LOG_LOADING: &str = "正在加载提交…";
 pub const LABEL_LOG_DIFF_HINT: &str = "选择左侧变更文件查看对比";
@@ -410,7 +407,6 @@ pub const COMMIT_HEADER_MORE_MARKER: &str = " …";
 // ── IDEA-style inline commit message box (Files view) ──────────────────────
 pub const FOCUS_KEY_MESSAGE: &str = "message";
 pub const LABEL_COMMIT_MESSAGE: &str = "Commit Message";
-pub const COMMIT_BOX_HINT: &str = "Ctrl+S/Ctrl+Enter:Commit · Ctrl+G:AI · Esc:Back";
 pub const COMMIT_BOX_PLACEHOLDER: &str = "描述你的改动…";
 pub const COMMIT_BOX_CURSOR: &str = "▏";
 pub const COMMIT_BOX_ROWS: u16 = 5;
@@ -479,7 +475,6 @@ pub const BRANCH_SECTION_TAGS: &str = "Tags";
 pub const BRANCH_AHEAD_MARK: &str = "↑";
 pub const BRANCH_BEHIND_MARK: &str = "↓";
 pub const BRANCH_GONE_LABEL: &str = "gone";
-pub const BRANCH_HINT: &str = "Space:Checkout M:Merge i:Rebase o:New t:Tag d:Del F2:Rename";
 pub const TITLE_FILTER: &str = " Filter ";
 pub const TITLE_RENAME_BRANCH: &str = " Rename Branch ";
 pub const TITLE_NEW_TAG: &str = " New Tag ";
@@ -572,7 +567,6 @@ pub const MSG_FILE_HISTORY_PREFIX: &str = "File History: ";
 pub const MSG_FILE_HISTORY_EMPTY: &str = "No commits found for this file";
 pub const MSG_REFLOG_EMPTY: &str = "No reflog entries";
 pub const CMD_SHOW_STAT_PATCH: &[&str] = &["show", "--stat", "--patch", "--no-color"];
-pub const LOG_SCOPE_HINT_CLEAR: &str = " :log clears";
 
 // ── Commit window enhancements ─────────────────────────────────────────────
 pub const CMD_COMMIT_AMEND: &str = "--amend";
@@ -582,8 +576,6 @@ pub const CMD_CONFIG_GET_TEMPLATE: &[&str] = &["config", "--get", "commit.templa
 pub const GITMESSAGE_FILE: &str = ".gitmessage";
 pub const COMMIT_HISTORY_LIMIT: usize = 20;
 pub const LABEL_AMEND: &str = " AMEND ";
-pub const COMMIT_BOX_HINT_AMEND: &str =
-    "Ctrl+S/Ctrl+Enter:Amend · Ctrl+P:Commit+Push · ↑/↓:history · Ctrl+G:AI · Esc:Back";
 pub const MSG_AMEND_ON: &str = "Amend enabled";
 pub const MSG_AMEND_OFF: &str = "Amend disabled";
 
@@ -617,14 +609,11 @@ pub const MSG_APPLIED_STASH_FILE: &str = "Applied stash file ";
 pub const LABEL_STASH_FILES: &str = "Stash Files";
 pub const STASH_INCLUDE_UNTRACKED_ON: &str = "  include untracked: on";
 pub const STASH_INCLUDE_UNTRACKED_OFF: &str = "  include untracked: off";
-pub const STASH_HINT_ENHANCED: &str = "Space:Apply u:Pop dd:Drop j/k:files";
-pub const STASH_FILES_HINT: &str = "j/k·Space:apply file";
 
 // ── Conflict per-hunk resolution ───────────────────────────────────────────
 pub const CONFLICT_MARKER_OURS: &str = "<<<<<<<";
 pub const CONFLICT_MARKER_SEP: &str = "=======";
 pub const CONFLICT_MARKER_THEIRS: &str = ">>>>>>>";
-pub const CONFLICT_HUNK_HINT: &str = " [ ]:hunk  o:ours  t:theirs  b:both";
 pub const MSG_CONFLICT_EMPTY: &str = "No conflict hunks left in this file";
 pub const MSG_CONFLICT_RESOLVED_HUNK: &str = "Resolved conflict hunk";
 pub const ERR_CONFLICT_WRITE: &str = "Failed to write resolved file: ";
@@ -636,7 +625,6 @@ pub const MSG_FETCHED_REPOS_PREFIX: &str = "Fetched repos: ";
 pub const MSG_FETCHED_REPOS_FAILURES: &str = " (failed: ";
 pub const LABEL_REPO_DIRTY: &str = " dirty ";
 pub const MSG_REPO_STATUS_ERROR: &str = "unavailable";
-pub const WORKTREE_FETCH_ALL_HINT: &str = "F:fetch all";
 
 // ── AI viewers ─────────────────────────────────────────────────────────────
 pub const AI_THINKING: &str = "AI 生成中…";
@@ -738,9 +726,124 @@ pub const BRANCH_FILTER_PREFIX: &str = " filter: ";
 pub const LOG_FILTER_PREFIX: &str = " search: ";
 pub const LOG_SCOPE_PREFIX: &str = " scope: ";
 
+// ── Add to .gitignore (Files view) ─────────────────────────────────────────
+pub const GITIGNORE_FILE: &str = ".gitignore";
+pub const MSG_GITIGNORE_ADDED: &str = "Added to .gitignore: ";
+pub const MSG_GITIGNORE_EXISTS: &str = "Already in .gitignore: ";
+pub const ERR_GITIGNORE_READ: &str = "Failed to read .gitignore: ";
+pub const ERR_GITIGNORE_WRITE: &str = "Failed to write .gitignore: ";
+pub const ERR_NO_FILE_SELECTED: &str = "No file selected";
+
 pub const PROMPT_NEW_BRANCH_FROM_HINT: &str = "  Enter:Create branch  Esc:Cancel";
 pub const LOG_LOADING_SUFFIX: &str = " · loading…";
 /// Leading marker for non-collapsible list section headers (Local/Remote/Tags
 /// in Branches). Deliberately not a triangle so sections are not mistaken for
 /// expandable directory rows.
 pub const TREE_SECTION_PREFIX: &str = " ▍ ";
+
+// ── In-app keybinding help (`?`) ───────────────────────────────────────────
+pub const KEYBINDINGS_FILES_LIST: &[(&str, &str)] = &[
+    ("j/k gg/G", "Move"),
+    ("Space", "Stage / unstage item"),
+    ("a / u", "Stage all / Unstage all"),
+    ("Enter", "Fold / unfold directory"),
+    ("T", "Dirs / Flat tree"),
+    ("h", "Hunk stage"),
+    ("b / B", "Blame / Inline blame"),
+    ("w / E", "Ignore whitespace / Context"),
+    ("A", "Amend toggle"),
+    ("e", "Edit file"),
+    ("i", "Add to .gitignore"),
+    ("dd / x", "Discard changes"),
+    ("F7/Shift+F7", "Prev / Next hunk"),
+    ("c / p / P", "Commit / Pull / Push"),
+    ("Tab", "Focus / Commit box"),
+    ("Ctrl+S/Ctrl+G", "Message: commit / AI draft"),
+    ("[ / ]", "Switch view"),
+    ("r", "Refresh"),
+];
+pub const KEYBINDINGS_FILES_DETAIL: &[(&str, &str)] = &[
+    ("j/k gg/G", "Scroll"),
+    ("←/→ / $ / 0", "Hscroll / End / Home"),
+    ("n / N", "Page down / up"),
+    ("F7/Shift+F7", "Prev / Next hunk"),
+    ("[ / ]", "Conflict hunk"),
+    ("o / t / b", "Ours / Theirs / Both"),
+    ("e", "Edit file / conflict"),
+    ("C", "Resolve conflict menu"),
+    ("c / p / P", "Commit / Pull / Push"),
+    ("Tab / [ / ]", "Focus / Switch view"),
+    ("r", "Refresh"),
+];
+pub const KEYBINDINGS_FILES_MESSAGE: &[(&str, &str)] = &[
+    ("Type + Enter", "Edit commit message"),
+    ("Ctrl+S/Enter", "Commit"),
+    ("Ctrl+P", "Commit & push"),
+    ("Ctrl+G", "AI draft"),
+    ("↑ / ↓", "Recall recent message"),
+    ("Esc", "Back to list"),
+    ("Tab", "Switch focus"),
+    ("c", "Commit dialog"),
+];
+pub const KEYBINDINGS_BRANCHES: &[(&str, &str)] = &[
+    ("j/k gg/G", "Move"),
+    ("Space / Enter", "Checkout"),
+    ("o", "New branch"),
+    ("M", "Merge into current"),
+    ("i", "Rebase onto branch"),
+    ("d", "Delete branch / tag"),
+    ("F2", "Rename branch"),
+    ("t", "Create tag"),
+    ("/", "Filter branches"),
+    ("c / p / P", "Commit / Pull / Push"),
+    ("Tab / [ / ]", "Focus / Switch view"),
+    ("r", "Refresh"),
+];
+pub const KEYBINDINGS_LOG: &[(&str, &str)] = &[
+    ("j/k gg/G", "Move"),
+    ("v", "List / Graph"),
+    ("/", "Filter commits"),
+    ("a / b", "User / Branch scope"),
+    ("H", "Reflog timeline"),
+    ("f", "File history (detail)"),
+    ("i / y / R", "Rebase / Cherry-pick / Revert"),
+    ("U / u", "Reset menu / Undo commit"),
+    ("o / t", "New branch / Tag"),
+    ("Enter", "Checkout commit (list)"),
+    ("e / E / D", "AI Explain / Review / PR"),
+    ("W / V", "Diff worktree / Compare branch"),
+    ("←/→ / n / N", "Hscroll / Detail page"),
+    ("c / p / P", "Commit / Pull / Push"),
+    ("Tab / [ / ]", "Focus / Switch view"),
+    ("r", "Refresh"),
+];
+pub const KEYBINDINGS_STASHES: &[(&str, &str)] = &[
+    ("j/k gg/G", "Move"),
+    ("S", "Stash changes"),
+    ("Space / Enter", "Apply stash"),
+    ("u", "Pop stash"),
+    ("dd / x", "Drop stash"),
+    ("c / p / P", "Commit / Pull / Push"),
+    ("Tab / [ / ]", "Focus / Switch view"),
+    ("r", "Refresh"),
+];
+pub const KEYBINDINGS_STASH_FILES: &[(&str, &str)] = &[
+    ("j/k", "Move file"),
+    ("Space", "Apply selected file"),
+    ("S", "Stash changes"),
+    ("Enter", "Apply stash"),
+    ("u", "Pop stash"),
+    ("dd / x", "Drop stash"),
+    ("Esc", "Back"),
+    ("r", "Refresh"),
+];
+pub const KEYBINDINGS_WORKTREES: &[(&str, &str)] = &[
+    ("j/k gg/G", "Move"),
+    ("Space / Enter", "Switch worktree"),
+    ("o", "Add worktree"),
+    ("dd / x", "Remove worktree"),
+    ("F", "Fetch all repos"),
+    ("p", "Pull all repos"),
+    ("Tab / [ / ]", "Focus / Switch view"),
+    ("r", "Refresh"),
+];

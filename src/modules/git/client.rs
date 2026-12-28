@@ -978,6 +978,23 @@ pub async fn toggle_stage(path: &str, currently_staged: bool) -> Result<String, 
     }
 }
 
+/// Stage or unstage every change under a directory row (`Space` on a folder in
+/// the Changed Files list). Uses `git add -A -- <dir>` so deletions and
+/// untracked files inside the folder are included too.
+pub async fn toggle_stage_dir(path: &str, currently_staged: bool) -> Result<String, String> {
+    if currently_staged {
+        let mut args = CMD_RESET_PATH.to_vec();
+        args.push(path);
+        run_git(&args).await?;
+        Ok(format!("{MSG_UNSTAGED}{path}"))
+    } else {
+        let mut args = CMD_ADD_ALL_PATH.to_vec();
+        args.push(path);
+        run_git(&args).await?;
+        Ok(format!("{MSG_STAGED}{path}"))
+    }
+}
+
 pub async fn stage_all() -> Result<String, String> {
     run_git(CMD_ADD_ALL).await?;
     Ok(MSG_STAGED_ALL.to_string())
@@ -986,6 +1003,43 @@ pub async fn stage_all() -> Result<String, String> {
 pub async fn unstage_all() -> Result<String, String> {
     run_git(CMD_RESET_ALL).await?;
     Ok(MSG_UNSTAGED_ALL.to_string())
+}
+
+/// Add the selected file or directory pattern to the repository root's
+/// `.gitignore` (lazygit's `i` action in the Files view). Returns an error
+/// when the pattern is already listed so the caller can show a toast.
+pub async fn add_to_gitignore(path: &str) -> Result<String, String> {
+    let root = match run_git(CMD_TOPLEVEL).await {
+        Ok(top) if !top.trim().is_empty() => PathBuf::from(top.trim()),
+        _ => repo_dir(),
+    };
+    append_gitignore(&root, path).await
+}
+
+async fn append_gitignore(root: &Path, pattern: &str) -> Result<String, String> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return Err(ERR_NO_FILE_SELECTED.to_string());
+    }
+    let ignore_file = root.join(GITIGNORE_FILE);
+    let existing = match tokio::fs::read_to_string(&ignore_file).await {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(format!("{ERR_GITIGNORE_READ}{err}")),
+    };
+    if existing.lines().any(|line| line.trim() == pattern) {
+        return Err(format!("{MSG_GITIGNORE_EXISTS}{pattern}"));
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(pattern);
+    updated.push('\n');
+    tokio::fs::write(&ignore_file, updated)
+        .await
+        .map_err(|err| format!("{ERR_GITIGNORE_WRITE}{err}"))?;
+    Ok(format!("{MSG_GITIGNORE_ADDED}{pattern}"))
 }
 
 pub async fn discard_file(path: &str, untracked: bool) -> Result<String, String> {
@@ -2001,6 +2055,34 @@ rename to src/to.rs
         assert!(status.success());
         let saved = dir.to_string_lossy().to_string();
         assert_eq!(initial_repo_dir(None, Some(&saved)), Some(dir.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_append_gitignore_creates_appends_and_rejects_duplicates() {
+        let dir = std::env::temp_dir().join(format!("xdeck_git_gitignore_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let msg = append_gitignore(&dir, "foo.txt").await.unwrap();
+        assert_eq!(msg, format!("{MSG_GITIGNORE_ADDED}foo.txt"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(GITIGNORE_FILE)).unwrap(),
+            "foo.txt\n"
+        );
+
+        std::fs::write(dir.join(GITIGNORE_FILE), "foo.txt").unwrap();
+        append_gitignore(&dir, "dir/").await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(GITIGNORE_FILE)).unwrap(),
+            "foo.txt\ndir/\n"
+        );
+
+        let err = append_gitignore(&dir, "dir/").await.unwrap_err();
+        assert_eq!(err, format!("{MSG_GITIGNORE_EXISTS}dir/"));
+        let err = append_gitignore(&dir, "  ").await.unwrap_err();
+        assert_eq!(err, ERR_NO_FILE_SELECTED);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

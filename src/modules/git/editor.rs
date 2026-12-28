@@ -6,15 +6,21 @@
 
 use std::path::Path;
 
+use crate::cli::{
+    CLI_GIT_EDITOR, CLI_GIT_EDITOR_MESSAGE, CLI_GIT_EDITOR_SEQUENCE, GitEditorMode,
+    parse_git_editor,
+};
+
 use super::{constants::*, rebase::decode_editor_queue};
 
 /// Returns `Some(result)` when `args` requests one of the hidden editor modes.
 pub fn run_hidden_editor_mode(args: &[String]) -> Option<Result<(), String>> {
-    match args.first().map(String::as_str) {
-        Some(CLI_GIT_SEQUENCE_EDITOR) => Some(run_sequence_editor(args)),
-        Some(CLI_GIT_MESSAGE_EDITOR) => Some(run_message_editor(args)),
-        _ => None,
-    }
+    let parsed = parse_git_editor(args)?;
+    Some(match parsed {
+        Ok((GitEditorMode::Sequence, rest)) => run_sequence_editor(rest),
+        Ok((GitEditorMode::Message, rest)) => run_message_editor(rest),
+        Err(err) => Err(err.to_string()),
+    })
 }
 
 fn run_sequence_editor(args: &[String]) -> Result<(), String> {
@@ -48,20 +54,21 @@ fn run_message_editor(args: &[String]) -> Result<(), String> {
 
 fn editor_paths(args: &[String]) -> Result<(&Path, &Path), String> {
     let src = args
-        .get(1)
-        .ok_or_else(|| "Missing editor source path".to_string())?;
+        .first()
+        .ok_or_else(|| MSG_MISSING_EDITOR_SOURCE.to_string())?;
     let dst = args
-        .get(2)
-        .ok_or_else(|| "Missing editor target path".to_string())?;
+        .get(1)
+        .ok_or_else(|| MSG_MISSING_EDITOR_TARGET.to_string())?;
     Ok((Path::new(src), Path::new(dst)))
 }
 
 pub fn sequence_editor_command(todo_src: &Path) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot locate executable: {e}"))?;
     Ok(format!(
-        "\"{}\" {} \"{}\"",
+        "\"{}\" {} {} \"{}\"",
         exe.display(),
-        CLI_GIT_SEQUENCE_EDITOR,
+        CLI_GIT_EDITOR,
+        CLI_GIT_EDITOR_SEQUENCE,
         todo_src.display()
     ))
 }
@@ -69,9 +76,10 @@ pub fn sequence_editor_command(todo_src: &Path) -> Result<String, String> {
 pub fn message_editor_command(map_path: &Path) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot locate executable: {e}"))?;
     Ok(format!(
-        "\"{}\" {} \"{}\"",
+        "\"{}\" {} {} \"{}\"",
         exe.display(),
-        CLI_GIT_MESSAGE_EDITOR,
+        CLI_GIT_EDITOR,
+        CLI_GIT_EDITOR_MESSAGE,
         map_path.display()
     ))
 }
@@ -82,11 +90,7 @@ mod tests {
 
     #[test]
     fn test_editor_paths_validation() {
-        let args = vec![
-            CLI_GIT_SEQUENCE_EDITOR.to_string(),
-            "/tmp/src".to_string(),
-            "/tmp/dst".to_string(),
-        ];
+        let args = vec!["/tmp/src".to_string(), "/tmp/dst".to_string()];
         let (src, dst) = editor_paths(&args).unwrap();
         assert_eq!(src, Path::new("/tmp/src"));
         assert_eq!(dst, Path::new("/tmp/dst"));
@@ -96,6 +100,19 @@ mod tests {
     #[test]
     fn test_hidden_mode_detection() {
         assert!(run_hidden_editor_mode(&["--help".to_string()]).is_none());
-        assert!(run_hidden_editor_mode(&[CLI_GIT_SEQUENCE_EDITOR.to_string()]).is_some());
+        let sequence = vec![
+            CLI_GIT_EDITOR.to_string(),
+            CLI_GIT_EDITOR_SEQUENCE.to_string(),
+            "/tmp/src".to_string(),
+            "/tmp/dst".to_string(),
+        ];
+        assert!(run_hidden_editor_mode(&sequence).is_some());
+        let message = vec![
+            CLI_GIT_EDITOR.to_string(),
+            CLI_GIT_EDITOR_MESSAGE.to_string(),
+            "/tmp/map".to_string(),
+            "/tmp/msg".to_string(),
+        ];
+        assert!(run_hidden_editor_mode(&message).is_some());
     }
 }

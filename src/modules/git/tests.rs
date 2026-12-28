@@ -1060,6 +1060,52 @@ async fn test_commit_box_history_amend_and_branch_prompt_keys() {
 }
 
 #[tokio::test]
+async fn test_gitignore_target_uses_file_or_dir_row_and_reports_empty() {
+    use crate::action::Action;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut m = module_with_tree();
+    assert_eq!(m.selected_gitignore_path().as_deref(), Some(TREE_FILE_A));
+
+    m.handle_key(KeyEvent::from(KeyCode::Char('T')), &tx);
+    m.file_state.select(Some(0));
+    assert_eq!(m.selected_gitignore_path().as_deref(), Some("src/"));
+
+    let (empty_tx, mut rx) = mpsc::unbounded_channel();
+    let mut empty = module_with_detail(1);
+    empty.focus = GitFocus::List;
+    empty.handle_key(KeyEvent::from(KeyCode::Char('i')), &empty_tx);
+    match rx.try_recv() {
+        Ok(Action::Notify { message, is_error }) => {
+            assert_eq!(message, ERR_NO_FILE_SELECTED);
+            assert!(is_error);
+        }
+        other => panic!("expected Notify, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_dir_stage_decision_for_space_key() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut m = module_with_tree();
+    m.handle_key(KeyEvent::from(KeyCode::Char('T')), &tx);
+    // src/ mixes an unstaged and a staged file, so Space stages the folder.
+    assert_eq!(m.dir_all_staged("src/"), Some(false));
+
+    for file in &mut m.files {
+        if file.path.starts_with("src/") {
+            file.index_status = 'M';
+            file.worktree_status = ' ';
+        }
+    }
+    // Everything under src/ is staged, so Space unstages the folder.
+    assert_eq!(m.dir_all_staged("src/"), Some(true));
+
+    m.files[0].index_status = 'U';
+    m.files[0].worktree_status = 'U';
+    assert_eq!(m.dir_all_staged("src/"), None);
+}
+
+#[tokio::test]
 async fn test_diff_toggles_viewer_scroll_and_reset_menu_close() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut m = module_with_detail(1);

@@ -2,23 +2,21 @@ use super::*;
 use crate::modules::http::code_link::{CodeLink, display_target, parse_doc_link, strip_doc_marker};
 
 const DOC_TITLE: &str = " doc ";
-const DOC_TITLE_EDIT: &str = " doc · Esc:Apply ";
+const DOC_TITLE_EDIT: &str = " doc · Editing ";
 const LINK_BOX_TITLE: &str = " code ";
 const CODE_ICON: &str = "⚡ ";
-const CODE_HINT: &str = "  gd:jump  gl:relink";
-const LINK_HINT: &str = "gl: link backend source";
+const DOCS_EMPTY_HINT: &str = "No docs";
 const TEXT_PAD: &str = " ";
 const MIN_DOCS_HEIGHT: u16 = 1;
 const LINK_BOX_BORDER_COLS: u16 = 2;
 const LINK_BOX_BORDER_ROWS: u16 = 2;
-const LINK_HINT_ROWS: u16 = 1;
 
 /// Request documentation pane (right side of the request builder).
 ///
 /// The backend source binding is rendered in its own compact box above the
-/// `doc` panel (`⚡ SysUserController.java:31 · getById` + shortcuts), while
-/// the `doc` panel shows only the request's visible Markdown docs (hidden
-/// `x-code` marker stripped). `R` or a double-click edits the docs in place.
+/// `doc` panel (`⚡ SysUserController.java:31 · getById`), while the `doc`
+/// panel shows only the request's visible Markdown docs (hidden `x-code`
+/// marker stripped). `R` or a double-click edits the docs in place.
 pub(crate) fn render_doc_pane(module: &mut HttpModule, frame: &mut Frame, area: Rect) {
     let active = module.focus == HttpFocus::Request;
     click::add(area, Click::Module(DOC_PANE, 0, 0));
@@ -85,17 +83,17 @@ fn link_target_line(link: &CodeLink) -> Line<'static> {
     ])
 }
 
-/// Total height (borders + wrapped target rows + hint row) of the compact
-/// source-link box above the doc panel.
+/// Total height (borders + wrapped target rows) of the compact source-link
+/// box above the doc panel.
 fn link_box_height(link: &CodeLink, area_width: u16) -> u16 {
     let inner_width = area_width.saturating_sub(LINK_BOX_BORDER_COLS);
     if inner_width == 0 {
-        return LINK_BOX_BORDER_ROWS + LINK_HINT_ROWS + 1;
+        return LINK_BOX_BORDER_ROWS + 1;
     }
     let target_rows = (link_target_line(link).width() as u16)
         .div_ceil(inner_width)
         .max(1);
-    LINK_BOX_BORDER_ROWS + LINK_HINT_ROWS + target_rows
+    LINK_BOX_BORDER_ROWS + target_rows
 }
 
 fn render_link_box(frame: &mut Frame, area: Rect, link: &CodeLink, active: bool) {
@@ -107,13 +105,7 @@ fn render_link_box(frame: &mut Frame, area: Rect, link: &CodeLink, active: bool)
                 .fg(theme::yellow())
                 .add_modifier(Modifier::BOLD),
         )));
-    let lines = vec![
-        link_target_line(link),
-        Line::from(vec![
-            Span::raw(TEXT_PAD),
-            Span::styled(CODE_HINT, Style::default().fg(theme::fg_muted())),
-        ]),
-    ];
+    let lines = vec![link_target_line(link)];
     frame.render_widget(
         Paragraph::new(lines)
             .block(block)
@@ -140,7 +132,7 @@ fn render_docs_panel(
         .collect();
     if show_link_hint && lines.is_empty() {
         lines.push(Line::from(Span::styled(
-            LINK_HINT.to_string(),
+            DOCS_EMPTY_HINT.to_string(),
             Style::default()
                 .fg(theme::fg_muted())
                 .add_modifier(Modifier::ITALIC),

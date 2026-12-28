@@ -425,7 +425,6 @@ async fn test_render_files_commit_box_shows_draft_and_cursor() {
     assert!(text.contains(LABEL_COMMIT_MESSAGE));
     assert!(text.contains("feat: idea-like commit box"));
     assert!(text.contains(COMMIT_BOX_CURSOR));
-    assert!(text.contains("Ctrl+S") || text.contains(COMMIT_BOX_HINT));
     // The diff stays visible above the commit box in the Commit view.
     assert!(text.contains(CMP_TITLE_COMPARE));
     assert!(text.contains(OLD_CODE));
@@ -558,7 +557,6 @@ async fn test_render_commit_box_amend_and_inline_blame_bar() {
     let text = render_lines(&mut module).join("\n");
     assert!(text.contains(LABEL_AMEND.trim()));
     assert!(text.contains(INLINE_BLAME_PREFIX));
-    assert!(text.contains(COMMIT_BOX_HINT_AMEND));
 }
 
 #[tokio::test]

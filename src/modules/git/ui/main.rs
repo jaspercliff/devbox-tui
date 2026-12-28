@@ -12,7 +12,6 @@ use super::blame::blame_lines;
 use super::compare::{render_compare, render_conflict};
 use super::graph::graph_list_item;
 use super::hunk::hunk_stage_lines;
-use super::keybar::render_key_bar;
 use super::log::render_log_detail;
 use super::modals::{
     render_commit_modal, render_confirm_simple_modal, render_conflict_edit_modal,
@@ -30,9 +29,6 @@ const TAB_DEFS: [(GitSubTab, &str); 4] = [
     (GitSubTab::Stashes, TAB_TITLE_STASHES),
     (GitSubTab::Worktrees, LABEL_WORKTREES),
 ];
-
-const HEADER_HINT: &str = "c:Commit · p:Pull · P:Push · i:Rebase · S:Stash";
-const WORKTREE_HINT: &str = "Space:Switch o:Add dd:Remove";
 
 pub fn render_git(module: &mut GitModule, frame: &mut Frame, area: Rect) {
     if !module.is_repo {
@@ -60,15 +56,10 @@ pub fn render_git(module: &mut GitModule, frame: &mut Frame, area: Rect) {
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
+        .constraints([Constraint::Length(3), Constraint::Min(0)])
         .split(area);
 
     render_header(module, frame, chunks[0]);
-    render_key_bar(module, frame, chunks[2]);
 
     let (sidebar_percent, detail_percent) = if module.sub_tab == GitSubTab::Log {
         (
@@ -350,11 +341,6 @@ fn render_header(module: &GitModule, frame: &mut Frame, area: Rect) {
         push_styled(&mut spans, &mut cursor, Span::raw(" "));
     }
     push_styled(&mut spans, &mut cursor, sep);
-    push_styled(
-        &mut spans,
-        &mut cursor,
-        Span::styled(HEADER_HINT, Style::default().fg(theme::fg_muted())),
-    );
 
     let block = theme::rounded_block().border_style(Style::default().fg(theme::border_inactive()));
     frame.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
@@ -573,12 +559,9 @@ fn render_list_for_tab(
                 flags.push(LABEL_AMEND.trim());
             }
             let extra = if flags.is_empty() {
-                format!("{mode} {CMP_TITLE_SEP} {TREE_HINT}")
+                mode.to_string()
             } else {
-                format!(
-                    "{mode} {CMP_TITLE_SEP} {TREE_HINT} {CMP_TITLE_SEP} {}",
-                    flags.join(COMMIT_BOX_SEP)
-                )
+                format!("{mode} {CMP_TITLE_SEP} {}", flags.join(COMMIT_BOX_SEP))
             };
             let list = List::new(items)
                 .block(theme::panel_block(active).title(list_title(
@@ -688,9 +671,9 @@ fn render_list_for_tab(
                     .collect()
             };
             let extra = if module.branch_filter.is_empty() {
-                BRANCH_HINT.to_string()
+                None
             } else {
-                format!("{BRANCH_FILTER_PREFIX}{}", module.branch_filter)
+                Some(format!("{BRANCH_FILTER_PREFIX}{}", module.branch_filter))
             };
             let list = List::new(items)
                 .block(theme::panel_block(active).title(list_title(
@@ -698,7 +681,7 @@ fn render_list_for_tab(
                     "Branches",
                     module.branches.len(),
                     theme::cyan(),
-                    Some(&extra),
+                    extra.as_deref(),
                 )))
                 .highlight_style(theme::highlight_row_style());
 
@@ -725,14 +708,14 @@ fn render_list_for_tab(
             if !module.log_filter.is_empty() {
                 meta.push_str(&format!(" {LOG_FILTER_PREFIX}{}", module.log_filter));
             }
-            if !module.log_scope.is_default() {
-                meta.push_str(LOG_SCOPE_HINT_CLEAR);
-            }
             if module.log_loading {
                 meta.push_str(LOG_LOADING_SUFFIX);
             }
-            let graph_extra = format!("{meta} {LOG_MODE_HINT_GRAPH}");
-            let list_extra = format!("{meta} {LOG_MODE_HINT_LIST}");
+            let extra = if meta.is_empty() {
+                None
+            } else {
+                Some(meta.trim_start())
+            };
             if module.log_mode.is_graph() {
                 add_list_row_hits(
                     area,
@@ -767,7 +750,7 @@ fn render_list_for_tab(
                         TITLE_LOG_GRAPH,
                         module.graph.len(),
                         theme::magenta(),
-                        Some(&graph_extra),
+                        extra,
                     )))
                     .highlight_style(theme::highlight_row_style());
                 frame.render_stateful_widget(list, area, &mut module.graph_state);
@@ -827,7 +810,7 @@ fn render_list_for_tab(
                         TITLE_LOG_LIST,
                         module.commits.len(),
                         theme::magenta(),
-                        Some(&list_extra),
+                        extra,
                     )))
                     .highlight_style(theme::highlight_row_style());
 
@@ -877,7 +860,7 @@ fn render_list_for_tab(
                     "Stashes",
                     module.stashes.len(),
                     theme::orange(),
-                    Some(STASH_HINT_ENHANCED),
+                    None,
                 )))
                 .highlight_style(theme::highlight_row_style());
 
@@ -982,14 +965,13 @@ fn render_list_for_tab(
                     .iter()
                     .filter(|r| !module.worktrees.iter().any(|w| w.path == **r))
                     .count();
-            let worktree_hint = format!("{WORKTREE_HINT} {WORKTREE_FETCH_ALL_HINT}");
             let list = List::new(items)
                 .block(theme::panel_block(active).title(list_title(
                     "⑂",
                     LABEL_WORKTREES,
                     total,
                     theme::green(),
-                    Some(&worktree_hint),
+                    None,
                 )))
                 .highlight_style(theme::highlight_row_style());
             frame.render_stateful_widget(list, area, &mut module.worktree_state);
@@ -1080,7 +1062,7 @@ fn render_stash_files(module: &mut GitModule, frame: &mut Frame, area: Rect) {
         LABEL_STASH_FILES,
         module.stash_files.len(),
         theme::orange(),
-        Some(STASH_FILES_HINT),
+        None,
     );
     let items: Vec<ListItem> = module
         .stash_files
@@ -1135,13 +1117,6 @@ fn render_stash_files(module: &mut GitModule, frame: &mut Frame, area: Rect) {
 /// view; Ctrl+Enter commits, Ctrl+G asks the AI for a draft.
 fn render_commit_box(module: &mut GitModule, frame: &mut Frame, area: Rect) {
     let active = module.focus == GitFocus::Message;
-    let hint = if module.ai_pending {
-        AI_HINT_COMMIT_PENDING
-    } else if module.amend {
-        COMMIT_BOX_HINT_AMEND
-    } else {
-        COMMIT_BOX_HINT
-    };
     let mut title = vec![
         Span::styled(
             format!(" {ICON_COMMIT} "),
@@ -1165,7 +1140,6 @@ fn render_commit_box(module: &mut GitModule, frame: &mut Frame, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    title.push(Span::styled(hint, Style::default().fg(theme::fg_muted())));
     let title = Line::from(title);
     let block = theme::panel_block(active).title(title);
     let inner = block.inner(area);

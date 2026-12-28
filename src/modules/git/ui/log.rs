@@ -199,7 +199,7 @@ fn render_commit_files(module: &mut GitModule, frame: &mut Frame, area: Rect) {
         LABEL_LOG_FILES,
         module.commit_files.len(),
         theme::cyan(),
-        Some(LOG_FILES_HINT),
+        None,
     );
     let items: Vec<ListItem> = if module.commit_files.is_empty() {
         let hint = if module.commit_loading {

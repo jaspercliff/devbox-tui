@@ -4,13 +4,14 @@
 
 ```bash
 xdeck              # 恢复上次会话
-xdeck docker       # 直接进入 Docker 模块（支持 todo|docker|http|git|utils 或 1-5）
-x http                  # 使用短命令直接进入 HTTP 模块
-xdeck --help       # 查看命令行帮助
-x --version             # 查看版本（xdeck <version>）
-x --check-update        # 检查 GitHub 最新 release
-x self-update           # 下载、校验并自更新到最新版本（--check / --force）
+xdeck git          # 直接进入 Git 模块（支持 todo|docker|http|git|utils）
+x http             # 使用短命令直接进入 HTTP 模块
+x --help           # 查看命令行帮助
+x --version        # 查看版本（xdeck <version>）
+x update           # 下载、校验并自更新到最新版本（--check 仅检查，--force 强制重装）
 ```
+
+完整参数（包括模块直达、更新与 `x api sync`）见 [命令行（CLI）](cli.md)。
 
 启动时会在后台检查一次新版本（默认每 24 小时最多请求一次，结果通过 Toast 提示，可在配置或环境变量中关闭），详见 [配置文档](configuration.md#配置文件)。
 

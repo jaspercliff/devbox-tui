@@ -59,6 +59,68 @@ use crate::{
     theme::VimMode,
 };
 
+const KEYBINDINGS_SIDEBAR: &[(&str, &str)] = &[
+    ("j/k gg/G", "Move"),
+    ("Enter", "Open / Fold"),
+    ("a / A", "New request / Folder"),
+    ("Space w", "Save"),
+    ("dd / x", "Delete"),
+    ("u", "Undo delete"),
+    ("/", "Filter"),
+    ("[ / ]", "Collections / History"),
+    ("Space s", "Send (history)"),
+    ("r", "Rename"),
+];
+const KEYBINDINGS_URL: &[(&str, &str)] = &[
+    ("h / l", "Method"),
+    ("i / Enter", "Edit URL"),
+    ("Space m", "Method picker"),
+    ("Space s", "Send"),
+    ("Space w", "Save"),
+    ("Space e", "Env"),
+    ("Space R", "Edit doc"),
+    ("gd / gl", "Jump / Link code"),
+    ("r", "Rename"),
+];
+const KEYBINDINGS_REQUEST: &[(&str, &str)] = &[
+    ("[ / ]", "Switch tab"),
+    ("j / k", "Move"),
+    ("a", "Add / Cycle auth"),
+    ("i / Enter", "Edit item"),
+    ("t", "Toggle enabled"),
+    ("f / F", "Text / File field"),
+    ("x / Delete", "Delete item"),
+    ("=", "Format JSON"),
+    ("Space b / B", "Body type"),
+    ("Space R", "Edit doc"),
+    ("Space E / D", "Edit body / doc"),
+    ("Space Y", "Open .yml"),
+    ("gd / gl", "Jump / Link code"),
+    ("Space s", "Send"),
+    ("Space w", "Save"),
+    ("Space e", "Env"),
+];
+const KEYBINDINGS_RESPONSE: &[(&str, &str)] = &[
+    ("[ / ]", "Body / Headers"),
+    ("/", "Search"),
+    ("n / N", "Next / Prev match"),
+    ("j/k gg/G", "Scroll"),
+    ("Ctrl+d / u", "Half page"),
+    ("y", "Copy body"),
+    ("Space w", "Save response"),
+    ("Space V", "View in editor"),
+    ("Space s", "Send"),
+];
+const KEYBINDINGS_CODE_PICKER: &[(&str, &str)] = &[
+    ("Type", "Filter"),
+    ("↑↓ / Ctrl-j/k", "Move"),
+    ("PgUp/PgDn", "Preview"),
+    ("Enter", "Bind"),
+    ("Ctrl-u", "Clear query"),
+    ("Ctrl-r", "Reload"),
+    ("Esc", "Cancel"),
+];
+
 impl Module for HttpModule {
     fn title(&self) -> &'static str {
         "HTTP"
@@ -152,27 +214,14 @@ impl Module for HttpModule {
     }
 
     fn keybindings(&self) -> &'static [(&'static str, &'static str)] {
-        &[
-            ("C-hjkl", "Pane"),
-            ("s", "Send"),
-            ("w", "Save"),
-            ("W", "SaveResp"),
-            ("x", "Delete"),
-            ("n", "New"),
-            ("N", "Folder"),
-            ("E", "Env"),
-            ("y", "Copy"),
-            ("/", "Search"),
-            ("H", "Hist/Coll"),
-            ("r", "Rename"),
-            ("B", "BodyMode"),
-            ("R", "Doc"),
-            ("E", "EditBody"),
-            ("D", "EditDoc"),
-            ("Y", "EditYml"),
-            ("V", "ViewResp"),
-            ("gd", "JumpCode"),
-            ("gl", "LinkCode"),
-        ]
+        if self.code_picker.active {
+            return KEYBINDINGS_CODE_PICKER;
+        }
+        match self.focus {
+            HttpFocus::Sidebar => KEYBINDINGS_SIDEBAR,
+            HttpFocus::UrlBar => KEYBINDINGS_URL,
+            HttpFocus::Request => KEYBINDINGS_REQUEST,
+            HttpFocus::Response => KEYBINDINGS_RESPONSE,
+        }
     }
 }

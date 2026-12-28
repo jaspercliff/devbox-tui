@@ -73,7 +73,8 @@ CI（`.github/workflows/ci.yml`）会在每个 push / PR 上执行 Clippy（`-D 
 
 ```text
 src/
-├── main.rs        CLI 参数与事件循环（tokio current_thread 单线程运行时）
+├── main.rs        入口与事件循环（tokio current_thread 单线程运行时）
+├── cli.rs         顶层 CLI 参数解析（模块直达 / update / api / 隐藏 Git 编辑器）与帮助文本
 ├── app.rs         标签页、全局键位、状态栏、帮助、Toast、会话读写
 ├── action.rs      全局与各模块 Action 枚举
 ├── click.rs       鼠标点击 / 双击命中区域跟踪
@@ -83,7 +84,7 @@ src/
 ├── storage.rs     数据路径与原子写入
 ├── theme.rs       TokyoNight 配色与公共样式
 ├── tui.rs         终端初始化 / 恢复、panic hook
-├── update.rs      启动版本检查、self-update 与 SHA-256 校验
+├── update.rs      启动版本检查、`x update` 与 SHA-256 校验
 └── modules/
     ├── todo/      集合侧栏 + 三列状态看板 + 归档 + 提醒 / 导出
     ├── docker/    容器 / 镜像 / 网络 / 卷 / Compose 项目 / Prune / 文件浏览器 / 后端连接

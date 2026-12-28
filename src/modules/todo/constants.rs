@@ -186,8 +186,6 @@ pub const MSG_BATCH_REMINDER_REPEAT_SUFFIX: &str = " 项待办的重复提醒";
 pub const CMD_SUBADD: &str = "subadd";
 pub const CMD_REMIND_BATCH: &str = "remind";
 pub const CMD_REPEAT: &str = "repeat";
-pub const MSG_BATCH_HINT: &str =
-    " 批量：Space m 移动 · t 标签 · p 优先级 · D 截止 · a 归档 · x 删除 · Esc 取消";
 pub const KEY_MULTI: char = 'v';
 pub const KEY_NEW_TODO: char = 'n';
 pub const KEY_NEW_COLLECTION: char = 'N';
@@ -537,7 +535,6 @@ pub const MSG_STATS_SEPARATOR: &str = " · ";
 pub const CORRUPT_BACKUP_SUFFIX: &str = "corrupt";
 pub const MSG_CORRUPT_STORE_PREFIX: &str = "todos.json 解析失败，原文件已备份到 ";
 pub const MSG_CORRUPT_STORE_BACKUP_FAILED: &str = "todos.json 解析失败，且备份原文件失败";
-pub const LEADER_HINT_FULL: &str = " leader：h/l 换列 · j/k 排序 · a 归档 · r 提醒 · t 标签 · e 导出 · i 导入 · v 归档视图 · b 分支 · m 移动 · p 优先级 · D 截止 · d 详情 · n 备注 · s 子任务 · q 重复 · f 分支待办";
 
 pub const BOARD_EMPTY_PLACEHOLDER: &str = "  (空)";
 pub const BOARD_DROP_MARKER: &str = " ▸ ─── 放到这里 ───";

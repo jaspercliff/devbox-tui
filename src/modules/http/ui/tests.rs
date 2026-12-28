@@ -76,9 +76,8 @@ fn test_doc_pane_renders_code_binding_not_raw_marker() {
     assert!(text.contains(" code "));
     assert!(text.contains("SysUserController.java:31"));
     assert!(text.contains("getById"));
-    assert!(text.contains("gd:jump"));
-    assert!(text.contains("gl:relink"));
-    assert!(text.contains("gd:jump"));
+    assert!(!text.contains("gd:jump"));
+    assert!(!text.contains("gl:relink"));
     assert!(!text.contains("x-code"));
 }
 

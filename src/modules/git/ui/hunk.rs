@@ -12,7 +12,6 @@ const MODE_LINE: &str = "Line";
 const MODE_HUNK: &str = "Hunk";
 const SIDE_UNSTAGED: &str = "Unstaged → Index";
 const SIDE_STAGED: &str = "Staged ← Index";
-const HINT_TEXT: &str = "j/k:line [ ]:hunk t:scope s:side Enter:apply Esc:back";
 
 pub(super) fn hunk_stage_lines(view: &GitFileView) -> Vec<Line<'static>> {
     let GitFileView::HunkStage {
@@ -38,10 +37,6 @@ pub(super) fn hunk_stage_lines(view: &GitFileView) -> Vec<Line<'static>> {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(format!(" {side} "), Style::default().fg(theme::fg_muted())),
-            Span::styled(
-                format!("  {HINT_TEXT}"),
-                Style::default().fg(theme::fg_muted()),
-            ),
         ]),
         Line::from(""),
     ];

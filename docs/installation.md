@@ -160,15 +160,15 @@ cargo build --release
 
 ```bash
 x --version          # 或 xdeck --version，输出 xdeck <版本号>
-x --check-update     # 检查是否有新版本
+x update --check     # 检查是否有新版本
 ```
 
 ## 升级
 
-- 安装脚本安装：重新运行安装脚本，或执行 `x self-update`（下载当前平台最新 release、校验 SHA-256 后原子替换自身）。
+- 安装脚本安装：重新运行安装脚本，或执行 `x update`（下载当前平台最新 release、校验 SHA-256 后原子替换自身）。
 - Homebrew：`brew upgrade xdeck`
 - APT：`sudo apt update && sudo apt install --only-upgrade xdeck`
 - DNF：`sudo dnf upgrade xdeck`
 - Docker：`docker pull ghcr.io/jaspercliff/xdeck:latest`
 
-`x self-update` 会覆盖当前可执行文件所在位置；如果通过系统包管理器安装在只读目录，请优先使用对应包管理器的升级命令。
+`x update` 会覆盖当前可执行文件所在位置；如果通过系统包管理器安装在只读目录，请优先使用对应包管理器的升级命令。

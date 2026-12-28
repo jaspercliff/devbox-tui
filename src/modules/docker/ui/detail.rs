@@ -6,13 +6,16 @@ pub(super) fn detail_pill(label: &str, active: bool) -> Span<'static> {
     Span::styled(format!(" {label} "), theme::pill_style(active))
 }
 
+const DETAIL_TABS: [(&str, DetailTab); 3] = [
+    ("Logs", DetailTab::Logs),
+    ("Inspect", DetailTab::Inspect),
+    ("Stats", DetailTab::Stats),
+];
+
 pub(super) fn render_detail_pane(module: &mut DockerModule, frame: &mut Frame, area: Rect) {
     click::add(area, Click::Module(PANE, 1, 0));
     let mut x = area.x.saturating_add(1);
-    for (idx, label) in ["Space l Logs", "Space i Inspect", "Space s Stats"]
-        .iter()
-        .enumerate()
-    {
+    for (idx, (label, _)) in DETAIL_TABS.iter().enumerate() {
         let width = label.len() as u16 + 2;
         click::add(
             Rect {
@@ -28,14 +31,13 @@ pub(super) fn render_detail_pane(module: &mut DockerModule, frame: &mut Frame, a
     let active = module.focus == FocusPane::Detail;
     let sep = Span::styled(" ", Style::default());
 
-    let mut title_spans = vec![
-        Span::raw(" "),
-        detail_pill("Space l Logs", module.detail_tab == DetailTab::Logs),
-        sep.clone(),
-        detail_pill("Space i Inspect", module.detail_tab == DetailTab::Inspect),
-        sep.clone(),
-        detail_pill("Space s Stats", module.detail_tab == DetailTab::Stats),
-    ];
+    let mut title_spans = vec![Span::raw(" ")];
+    for (idx, (label, tab)) in DETAIL_TABS.iter().enumerate() {
+        if idx > 0 {
+            title_spans.push(sep.clone());
+        }
+        title_spans.push(detail_pill(label, module.detail_tab == *tab));
+    }
     if module.detail_tab == DetailTab::Logs {
         let searching = module.log_search_mode || !module.log_search.is_empty();
         if module.auto_follow && !searching {

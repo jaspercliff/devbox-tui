@@ -3,16 +3,17 @@ use crate::modules::git::{
     ai::AiViewKind,
     client::{
         BranchKind, LogScope, ResetMode, abort_cherry_pick, abort_merge, abort_rebase,
-        abort_revert, add_worktree, apply_hunk_patch, apply_stash, apply_stash_file,
-        checkout_branch, checkout_ours, checkout_remote_tracking, checkout_revision, checkout_tag,
-        checkout_theirs, cherry_pick, commit, commit_and_push, commit_with, compare_with_current,
-        continue_cherry_pick, continue_rebase, continue_revert, create_branch, create_branch_at,
-        create_tag, delete_branch, delete_remote_branch, delete_tag, diff_with_working_tree,
-        discard_file, drop_stash, fetch, fetch_repos, load_blame, load_hunk_diff, load_rebase_todo,
-        mark_resolved, merge_ref, pop_stash, pull, pull_repos, push, push_force_lease,
-        push_set_upstream, push_stash, rebase_onto, remove_worktree, rename_branch, reset_to,
-        revert, revert_hunk_patch, run_interactive_rebase, stage_all, stash_show, switch_repo,
-        toggle_stage, undo_last_commit, unstage_all, write_conflict_result,
+        abort_revert, add_to_gitignore, add_worktree, apply_hunk_patch, apply_stash,
+        apply_stash_file, checkout_branch, checkout_ours, checkout_remote_tracking,
+        checkout_revision, checkout_tag, checkout_theirs, cherry_pick, commit, commit_and_push,
+        commit_with, compare_with_current, continue_cherry_pick, continue_rebase, continue_revert,
+        create_branch, create_branch_at, create_tag, delete_branch, delete_remote_branch,
+        delete_tag, diff_with_working_tree, discard_file, drop_stash, fetch, fetch_repos,
+        load_blame, load_hunk_diff, load_rebase_todo, mark_resolved, merge_ref, pop_stash, pull,
+        pull_repos, push, push_force_lease, push_set_upstream, push_stash, rebase_onto,
+        remove_worktree, rename_branch, reset_to, revert, revert_hunk_patch,
+        run_interactive_rebase, stage_all, stash_show, switch_repo, toggle_stage, toggle_stage_dir,
+        undo_last_commit, unstage_all, write_conflict_result,
     },
     compare::{ConflictChoice, parse_conflict_hunks, resolve_conflict_hunk as resolve_hunk_lines},
     constants::*,
@@ -568,6 +569,9 @@ impl Module for GitModule {
                     self.input_mode = GitInputMode::ResetMenu { hash };
                 }
             }
+            KeyCode::Char('i') if self.sub_tab == GitSubTab::Files => {
+                self.add_selected_to_gitignore(tx);
+            }
             KeyCode::Char('i') if self.sub_tab == GitSubTab::Branches => {
                 self.rebase_onto_selected_branch(tx);
             }
@@ -1095,20 +1099,23 @@ impl Module for GitModule {
     }
 
     fn keybindings(&self) -> &'static [(&'static str, &'static str)] {
-        &[
-            ("Space", "Stage/Checkout/Apply/Switch"),
-            ("c/S/p/P", "Commit/Stash/Pull/Push"),
-            ("1-5 or [/]", "Tabs"),
-            ("v", "Log list/graph"),
-            ("a/u", "StageAll/UnstageAll"),
-            ("h/b/e/T", "Hunk/Blame/Edit/Tree"),
-            ("dd/x", "Discard/Drop/Remove"),
-            ("C", "Resolve conflict"),
-            ("y/R/i", "Cherry-pick/Revert/Rebase"),
-            ("o", "New branch/worktree"),
-            ("Enter", "Checkout/Apply/Switch"),
-            ("r", "Refresh"),
-        ]
+        match self.sub_tab {
+            GitSubTab::Files => match self.focus {
+                GitFocus::List => KEYBINDINGS_FILES_LIST,
+                GitFocus::Detail => KEYBINDINGS_FILES_DETAIL,
+                GitFocus::Message => KEYBINDINGS_FILES_MESSAGE,
+            },
+            GitSubTab::Branches => KEYBINDINGS_BRANCHES,
+            GitSubTab::Log => KEYBINDINGS_LOG,
+            GitSubTab::Stashes => {
+                if self.focus == GitFocus::Detail && !self.stash_files.is_empty() {
+                    KEYBINDINGS_STASH_FILES
+                } else {
+                    KEYBINDINGS_STASHES
+                }
+            }
+            GitSubTab::Worktrees => KEYBINDINGS_WORKTREES,
+        }
     }
 }
 
@@ -1255,8 +1262,20 @@ impl GitModule {
         match self.sub_tab {
             GitSubTab::Files => {
                 if let Some(path) = self.selected_dir() {
-                    self.toggle_dir(&path);
-                    self.load_selected_detail(tx);
+                    match self.dir_all_staged(&path) {
+                        Some(all_staged) => {
+                            self.spawn_op(
+                                tx,
+                                async move { toggle_stage_dir(&path, all_staged).await },
+                            );
+                        }
+                        None => {
+                            let _ = tx.send(Action::Notify {
+                                message: ERR_DIR_HAS_CONFLICTS.to_string(),
+                                is_error: true,
+                            });
+                        }
+                    }
                 } else if let Some(item) = self.selected_file() {
                     self.spawn_op(tx, async move {
                         toggle_stage(&item.path, item.is_staged()).await
@@ -1279,6 +1298,23 @@ impl GitModule {
             }
             GitSubTab::Log => {}
         }
+    }
+
+    /// Stage decision for a directory row: `Some(true)` when every file under
+    /// it is already staged (so `Space` unstages the folder), `Some(false)`
+    /// when at least one file still needs staging, and `None` when the folder
+    /// contains conflicted files that should be resolved individually.
+    pub(crate) fn dir_all_staged(&self, dir: &str) -> Option<bool> {
+        let mut found = false;
+        let mut all_staged = true;
+        for file in self.files.iter().filter(|f| f.path.starts_with(dir)) {
+            if file.is_conflicted() {
+                return None;
+            }
+            found = true;
+            all_staged &= file.is_staged();
+        }
+        Some(found && all_staged)
     }
 
     fn resolve_conflict(&mut self, tx: &mpsc::UnboundedSender<Action>) {
@@ -2154,6 +2190,17 @@ impl GitModule {
             }
             _ => {}
         }
+    }
+
+    fn add_selected_to_gitignore(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        let Some(path) = self.selected_gitignore_path() else {
+            let _ = tx.send(Action::Notify {
+                message: ERR_NO_FILE_SELECTED.to_string(),
+                is_error: true,
+            });
+            return;
+        };
+        self.spawn_op(tx, async move { add_to_gitignore(&path).await });
     }
 
     fn toggle_inline_blame(&mut self, tx: &mpsc::UnboundedSender<Action>) {

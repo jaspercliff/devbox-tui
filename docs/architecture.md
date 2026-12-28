@@ -4,7 +4,7 @@
 
 ## 1. 核心事件循环
 
-进入事件循环前，[src/main.rs](../src/main.rs) 先处理 CLI 参数（模块直达、`--version` / `--check-update` / `self-update`，见 [发布与分发](distribution.md)）与交互式 rebase 使用的隐藏编辑器模式（`--git-sequence-editor` / `--git-message-editor`，见 [Git 使用说明](modules/git.md)），随后初始化主题、panic hook 与终端，并派生一次后台版本检查任务。
+进入事件循环前，[src/main.rs](../src/main.rs) 先识别交互式 rebase 使用的隐藏编辑器模式（`--git-editor sequence|message`），再由 [src/cli.rs](../src/cli.rs) 解析顶层命令（模块直达、`update`、`api`，见 [命令行](cli.md)），随后初始化主题、panic hook 与终端，并派生一次后台版本检查任务。
 
 事件循环通过 `tokio::select!` 并发监听三类事件：
 
@@ -16,7 +16,8 @@
 
 ```text
 src/
-├── main.rs            # CLI 参数解析、事件循环、ExecShell 终端挂起/恢复
+├── main.rs            # 入口、事件循环、ExecShell 终端挂起/恢复
+├── cli.rs             # 顶层 CLI 参数解析（模块直达 / update / api / 隐藏 Git 编辑器）
 ├── app.rs             # 全局 App Shell：Bufferline、Lualine、:命令模式、Help、Toast
 ├── action.rs          # 全局 Action 枚举与各模块子 Action
 ├── telescope.rs       # Ctrl+P 全局模糊搜索浮窗（收集跨模块候选并跳转）
@@ -26,7 +27,7 @@ src/
 ├── storage.rs         # 原子写入工具（temp file + rename）
 ├── theme.rs           # TokyoNight Dark/Light 主题与 VimMode 状态色
 ├── tui.rs             # Raw mode / AlternateScreen / Panic Hook 管理
-├── update.rs          # 启动版本检查、self-update 下载与 SHA-256 校验
+├── update.rs          # 启动版本检查、`x update` 下载与 SHA-256 校验
 └── modules/
     ├── mod.rs         # Module trait 定义
     ├── ai/            # AI CLI 子进程封装（命令模板可配置，默认 `opencode run --format json`）、prompt 构造与输出清洗

@@ -254,14 +254,6 @@ impl BodyType {
         }
     }
 
-    /// Body types that store their payload in the text editor (`http.body.data`).
-    pub fn is_raw(self) -> bool {
-        matches!(
-            self,
-            BodyType::Json | BodyType::Text | BodyType::Xml | BodyType::Sparql
-        )
-    }
-
     /// Body types that store a key/value list (`http.body.data[]`).
     pub fn is_kv(self) -> bool {
         matches!(self, BodyType::FormUrlEncoded | BodyType::MultipartForm)

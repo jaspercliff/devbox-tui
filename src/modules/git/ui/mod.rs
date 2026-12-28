@@ -3,7 +3,6 @@ mod compare;
 mod graph;
 mod highlight;
 mod hunk;
-mod keybar;
 mod log;
 mod main;
 mod modals;

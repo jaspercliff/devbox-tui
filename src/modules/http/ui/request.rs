@@ -1,14 +1,13 @@
 use super::*;
 use crate::click::{self, Click};
 
-const BODY_HINT_KEY: &str = " Space b/B:Next/Prev ";
 const DOC_PANE_MIN_INNER_WIDTH: u16 = 60;
 const DOC_LEFT_PERCENT: u16 = 70;
 const DOC_RIGHT_PERCENT: u16 = 30;
-const FORM_HINT: &str = "a:Add · f:File/Text · t:Toggle · x:Del";
-const RAW_HINT_EDIT: &str = "Editing (Esc to finish)";
-const RAW_HINT_NORMAL: &str = "i/Enter:Edit · =:Format JSON · Space E:nvim";
-const AUTH_HINT: &str = " Press a to cycle Auth type, i/Enter to edit credentials";
+const SEND_LABEL: &str = " ▶ Send ";
+const SENDING_LABEL: &str = " ⏳ Sending ";
+const URL_TITLE_EDITING: &str = " · Editing ";
+const URL_TITLE_PAD: &str = " ";
 
 pub(crate) fn render_url_bar(module: &HttpModule, frame: &mut Frame, area: Rect) {
     click::add(area, Click::Module(PANE, 1, 0));
@@ -24,7 +23,7 @@ pub(crate) fn render_url_bar(module: &HttpModule, frame: &mut Frame, area: Rect)
 
     let send_label = if module.is_sending {
         Span::styled(
-            " ⏳ Sending (Esc) ",
+            SENDING_LABEL,
             Style::default()
                 .fg(theme::bg())
                 .bg(theme::yellow())
@@ -32,7 +31,7 @@ pub(crate) fn render_url_bar(module: &HttpModule, frame: &mut Frame, area: Rect)
         )
     } else {
         Span::styled(
-            " ▶ Send (s) ",
+            SEND_LABEL,
             Style::default()
                 .fg(theme::bg())
                 .bg(theme::green())
@@ -96,12 +95,9 @@ pub(crate) fn render_url_bar(module: &HttpModule, frame: &mut Frame, area: Rect)
     ]);
 
     let title = if is_editing {
-        format!(" {} · Editing (Enter:Send, Esc:Done) ", module.current.name)
+        format!("{URL_TITLE_PAD}{}{URL_TITLE_EDITING}", module.current.name)
     } else {
-        format!(
-            " {} · r:Rename E:Env u:Edit m:Method s:Send ",
-            module.current.name
-        )
+        format!("{URL_TITLE_PAD}{}{URL_TITLE_PAD}", module.current.name)
     };
 
     let dir_label = format!(" 📁 {} ", module.current_working_dir(48));
@@ -213,14 +209,13 @@ pub(crate) fn render_request_pane(module: &mut HttpModule, frame: &mut Frame, ar
             );
         }
         RequestTab::Body => {
-            let editing = module.input_mode == InputMode::EditingBody;
-            let hint_chunks = Layout::default()
+            let body_chunks = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Length(1), Constraint::Min(1)])
                 .split(content_area);
 
             let mut title_spans = vec![Span::raw(" ")];
-            let mut tx = hint_chunks[0].x.saturating_add(1);
+            let mut tx = body_chunks[0].x.saturating_add(1);
             for (idx, body_type) in BodyType::ALL.iter().enumerate() {
                 let label = body_type.label();
                 if idx > 0 {
@@ -235,7 +230,7 @@ pub(crate) fn render_request_pane(module: &mut HttpModule, frame: &mut Frame, ar
                 click::add(
                     Rect {
                         x: tx,
-                        y: hint_chunks[0].y,
+                        y: body_chunks[0].y,
                         width,
                         height: 1,
                     },
@@ -243,37 +238,26 @@ pub(crate) fn render_request_pane(module: &mut HttpModule, frame: &mut Frame, ar
                 );
                 tx = tx.saturating_add(width);
             }
-            let mode_hint = match module.current.body_type {
-                BodyType::FormUrlEncoded | BodyType::MultipartForm => FORM_HINT,
-                BodyType::None => "No body",
-                t if t.is_raw() && editing => RAW_HINT_EDIT,
-                t if t.is_raw() => RAW_HINT_NORMAL,
-                _ => "Enter:Edit",
-            };
-            title_spans.push(Span::styled(
-                format!("{BODY_HINT_KEY}{mode_hint}"),
-                Style::default().fg(theme::fg_muted()),
-            ));
-            frame.render_widget(Paragraph::new(Line::from(title_spans)), hint_chunks[0]);
+            frame.render_widget(Paragraph::new(Line::from(title_spans)), body_chunks[0]);
 
             match module.current.body_type {
                 BodyType::FormUrlEncoded | BodyType::MultipartForm => {
                     render_form_editor(
                         frame,
-                        hint_chunks[1],
+                        body_chunks[1],
                         &module.current.form_fields,
                         module.form_idx,
                         &module.input_mode,
                     );
                 }
                 BodyType::None => {
-                    frame.render_widget(Paragraph::new(""), hint_chunks[1]);
+                    frame.render_widget(Paragraph::new(""), body_chunks[1]);
                 }
                 _ => {
                     module.body_editor.set_block(Block::default());
                     module.body_editor.set_cursor_line_style(Style::default());
-                    click::add(hint_chunks[1], Click::Module(URL_EDIT, 1, 0));
-                    frame.render_widget(&module.body_editor, hint_chunks[1]);
+                    click::add(body_chunks[1], Click::Module(URL_EDIT, 1, 0));
+                    frame.render_widget(&module.body_editor, body_chunks[1]);
                 }
             }
         }
@@ -291,19 +275,6 @@ pub(crate) fn render_kv_editor(
     input_mode: &InputMode,
     is_params: bool,
 ) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(area);
-
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            " a:Add  i/Enter:Edit  t:Toggle  x:Delete",
-            Style::default().fg(theme::fg_muted()),
-        )),
-        chunks[0],
-    );
-
     if items.is_empty() {
         frame.render_widget(
             Paragraph::new(vec![
@@ -314,12 +285,8 @@ pub(crate) fn render_kv_editor(
                         .fg(theme::fg_muted())
                         .add_modifier(Modifier::ITALIC),
                 )),
-                Line::from(Span::styled(
-                    "    按 a 添加一行",
-                    Style::default().fg(theme::border_inactive()),
-                )),
             ]),
-            chunks[1],
+            area,
         );
         return;
     }
@@ -372,7 +339,7 @@ pub(crate) fn render_kv_editor(
         .collect();
 
     let editor = if is_params { 0u16 } else { 1u16 };
-    let rows_area = chunks[1];
+    let rows_area = area;
     // The Table renders a header row first, then data rows of height 1.
     let data_y = rows_area.y.saturating_add(1);
     let data_h = rows_area.height.saturating_sub(1) as usize;
@@ -411,7 +378,7 @@ pub(crate) fn render_kv_editor(
         ),
     );
 
-    frame.render_widget(table, chunks[1]);
+    frame.render_widget(table, area);
 }
 
 pub(crate) fn render_form_editor(
@@ -430,10 +397,6 @@ pub(crate) fn render_form_editor(
                     Style::default()
                         .fg(theme::fg_muted())
                         .add_modifier(Modifier::ITALIC),
-                )),
-                Line::from(Span::styled(
-                    "    按 a 添加字段，按 f 切换文件/文本、按 t 启用/禁用",
-                    Style::default().fg(theme::border_inactive()),
                 )),
             ]),
             area,
@@ -531,11 +494,7 @@ pub(crate) fn render_auth_pane(module: &HttpModule, frame: &mut Frame, area: Rec
     let label = Style::default()
         .fg(theme::yellow())
         .add_modifier(Modifier::BOLD);
-    let mut lines = vec![Line::from(Span::styled(
-        AUTH_HINT,
-        Style::default().fg(theme::fg_muted()),
-    ))];
-    lines.push(Line::from(""));
+    let mut lines: Vec<Line> = Vec::new();
 
     match &module.current.auth {
         AuthConfig::None | AuthConfig::Inherit => {

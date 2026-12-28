@@ -7,12 +7,12 @@
 ## 功能
 
 - **直接读写文件夹**：采用 OpenCollection 1.0 规范的 `.yml` 格式（每个请求一个 `.yml` 文件，根有 `opencollection.yml`，目录有 `folder.yml`，环境在 `environments/*.yml`），**无导入/导出、不与 Bruno 同步**；新建、删除、重命名、环境修改以及 `Space w` 保存会直接写入磁盘（新建请求仍为 `.yml`）
-- **doc 文档面板**：请求面板右侧的 `doc` 面板只显示当前请求的文档内容（Markdown 原文，例如 `123` / `345`），不渲染 meta / method / params / headers / body 等请求 DSL 结构；有文档即显示，无文档时显示 `gl: link backend source` 提示
-- **源码链接小框**：当请求绑定了后端源码时，`doc` 面板上方单独显示一个 `code` 小框（`⚡ SysUserController.java:36 · list` + `gd:jump  gl:relink`），不占用文档内容区域
+- **doc 文档面板**：请求面板右侧的 `doc` 面板只显示当前请求的文档内容（Markdown 原文，例如 `123` / `345`），不渲染 meta / method / params / headers / body 等请求 DSL 结构；有文档即显示，无文档时显示 `No docs`
+- **源码链接小框**：当请求绑定了后端源码时，`doc` 面板上方单独显示一个 `code` 小框（`⚡ SysUserController.java:36 · list`），不占用文档内容区域
 - **后端源码绑定**：`docs` 末尾可用隐藏 HTML 注释 `<!-- x-code {"file":"...","line":36,"symbol":"list","manual":true} -->` 记录源码位置（不新增 OpenCollection 字段，Bruno 可正常打开与发送）；`doc` 面板上方独立 `code` 小框渲染为 `⚡ SysUserController.java:36 · list` 而不是原始标记；`gd` 用 `$EDITOR`（默认 `nvim`）跳转到对应源码行（在 `xdeck.nvim` 浮窗中运行时通过 `XDECK_NVIM_SOCKET` 回调宿主 Neovim 打开，不嵌套启动），`gl` 打开 fzf-lua 风格模糊源码选择器（类/方法过滤 + 右侧源码预览，`Enter` 绑定并写回 `.yml`）；代码仓库根用 `code_repo` / `XDECK_CODE_REPO` 指定，未配置时向上查找 Gradle / `.git`
 - **OpenAPI 自动生成**：CLI 用 `x api sync`，在 TUI 内直接用 `:api sync [选项]`（读取 springdoc `/v3/api-docs` 或 `-f` 本地 JSON）按代码模块路径生成 OpenCollection 1.0 请求集合，目录镜像代码仓库，自动绑定 `x-java-handler` 对应源码并保留 `manual:true` 手工绑定；TUI 内执行为异步任务，期间显示进度并阻止重复触发，生成完成后自动重新加载输出集合；详见 [HTTP 客户端进阶指南](../http-guide.md#5-后端源码绑定与跳转gd--gl)
 - **请求文档持久化**：文档保存在 OpenCollection YAML 的顶层 `docs: |-`（Markdown 原文），重新打开后自动还原；`Space w` 保存时写回磁盘
-- **终端内编辑文档**：在请求窗格按 `Space R` 或双击 `doc` 面板即可在终端里直接编辑文档文本，`Esc` 应用并立即渲染到 `doc` 面板（编辑中标题显示 `doc · Esc:Apply`）
+- **终端内编辑文档**：在请求窗格按 `Space R` 或双击 `doc` 面板即可在终端里直接编辑文档文本，`Esc` 应用并立即渲染到 `doc` 面板（编辑中标题显示 `doc · Editing`）
 - **Neovim 中编辑 / 查看**：`Space E` 在 `$EDITOR`（默认 `nvim`，`xdeck.nvim` 浮窗内通过 `XDECK_NVIM_SOCKET` 回调宿主 Neovim）中编辑当前请求 Body，`Space D` 编辑当前请求 doc（保留隐藏 `x-code` 源码标记），保存后自动同步回 TUI；`Space Y` 打开当前请求的 `.yml` 原文件（未保存的请求会先写入工作区），保存后重新解析并更新侧栏与当前请求；`Space V` 将最新响应体写入临时文件在编辑器中查看（修改不写回）。独立运行时挂起 TUI 启动编辑器，退出后恢复；宿主 Neovim 中保存即生效
 - **工作区选择**：配置了 `http_work_dir` 时始终打开该目录（即使目录为空也不会弹窗）；否则在请求仓库（或其任意子目录）运行 `x` 自动列出全部 HTTP 请求，在包含多个集合的目录（如 `requests/`）运行则聚合列出所有子集合的请求（以集合名作为顶层目录，最多向下扫描两层），只有回退到默认临时 HTTP 工作目录时，若存在配置的常用工作区或最近打开过的工作区，才会自动弹出「常用工作区」列表供选择（上次会话工作区置顶标记 `[last]`、当前工作区 `[current]`、配置目录 `[config]`，`Enter` 打开、`↑↓`/`Ctrl-j`/`Ctrl-k` 移动、模糊过滤、显示条目数与滚动位置、`Esc` 关闭并继续使用临时工作区），也可随时用 `:workspaces` 或 `:workspace`（无参数）打开
 

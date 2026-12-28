@@ -18,7 +18,7 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `xdeck-<target>` | 原始可执行文件（`self-update` 与 `install.sh` 使用） |
+| `xdeck-<target>` | 原始可执行文件（`x update` 与 `install.sh` 使用） |
 | `xdeck-<target>.tar.gz` | 只包含 `xdeck` 的压缩包（Homebrew formula 使用） |
 | `xdeck_<version>_<amd64\|arm64>.deb` | Debian / Ubuntu 包，含 `/usr/bin/xdeck` 与 `/usr/bin/x` |
 | `xdeck-<version>-1.<x86_64\|aarch64>.rpm` | RPM 包，含 `/usr/bin/xdeck` 与 `/usr/bin/x` |
@@ -47,19 +47,18 @@
 ### 命令行
 
 ```bash
-x --version                     # xdeck 0.1.0（也支持 -V / version）
-x --check-update                # 检查 GitHub 最新 release 并打印结果
-x self-update                   # 下载、校验并替换为最新版本
-x self-update --check           # 仅检查
-x self-update --force           # 即使版本不旧也强制重新安装最新 release
+x --version            # xdeck 0.1.0（也支持 -V）
+x update               # 下载、校验并替换为最新版本
+x update --check       # 仅检查 GitHub 最新 release 并打印结果
+x update --force       # 即使版本不旧也强制重新安装最新 release
 ```
 
-也支持别名 `x update`、`x upgrade`、`x --update`。
+完整命令行说明见 [命令行（CLI）](cli.md)。
 
 ### 启动时检查
 
 - 启动 TUI 后在后台请求 GitHub Releases API（不阻塞界面、失败静默）。
-- 发现新版本时通过顶部 Toast 提示：`New version <tag> available · run: x self-update`。
+- 发现新版本时通过顶部 Toast 提示：`New version <tag> available · run: x update`。
 - 检查结果缓存到 `~/.xdeck/update_check.json`，默认每 24 小时最多请求一次。
 - 配置项（`~/.xdeck/config.json`）：
   - `check_updates`：默认 `true`，设为 `false` 关闭启动检查。
@@ -74,7 +73,7 @@ x self-update --force           # 即使版本不旧也强制重新安装最新 
 4. 下载该二进制与 `checksums.txt`，用 `ring` 的 SHA-256 校验，不匹配直接中止。
 5. 写入目标可执行文件同目录下的临时文件并设为 `0755`，再 `rename` 覆盖真实路径（会解析 `x -> xdeck` 软链接），实现原子替换。
 
-> 注意：`self-update` 需要当前二进制所在目录可写。通过 apt / dnf / Homebrew 安装在系统或包管理目录时，请优先使用 `apt` / `dnf` / `brew` 升级。
+> 注意：`x update` 需要当前二进制所在目录可写。通过 apt / dnf / Homebrew 安装在系统或包管理目录时，请优先使用 `apt` / `dnf` / `brew` 升级。
 
 ## 3. 一次性仓库配置
 
@@ -163,7 +162,7 @@ gpg --batch --armor --export "$KEY_ID" > xdeck-public.asc
 
    ```bash
    x --version
-   x --check-update
+   x update --check
    curl -fsSL https://github.com/jaspercliff/xdeck/releases/latest/download/checksums.txt
    docker run --rm ghcr.io/jaspercliff/xdeck:latest --version
    ```

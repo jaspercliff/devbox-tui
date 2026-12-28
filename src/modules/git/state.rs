@@ -811,6 +811,13 @@ impl GitModule {
         }
     }
 
+    /// Pattern for `i` (add to .gitignore): directory rows keep their trailing
+    /// slash, file rows use the repository-relative path.
+    pub(crate) fn selected_gitignore_path(&self) -> Option<String> {
+        self.selected_dir()
+            .or_else(|| self.selected_file().map(|f| f.path))
+    }
+
     /// List row index for a given file index (used when restoring selection).
     fn row_for(&self, file_index: usize) -> Option<usize> {
         if self.file_rows.is_empty() {

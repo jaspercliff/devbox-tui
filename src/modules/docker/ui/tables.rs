@@ -6,6 +6,10 @@ use crate::modules::docker::client::CONTAINER_STATE_RUNNING;
 /// more space than the remaining columns.
 const NAME_COLUMN_WEIGHT: u16 = 4;
 const OTHER_COLUMN_WEIGHT: u16 = 2;
+const NO_CONTAINERS: &str = "No containers found.";
+const NO_IMAGES: &str = "No images.";
+const NO_NETWORKS: &str = "No networks found.";
+const NO_VOLUMES: &str = "No volumes found.";
 
 fn state_dot(state: &str) -> (&'static str, Color) {
     if state.eq_ignore_ascii_case(CONTAINER_STATE_RUNNING) {
@@ -236,7 +240,7 @@ pub(super) fn render_containers_table(module: &mut DockerModule, frame: &mut Fra
 
     if visible_count == 0 {
         let hint = if module.containers.is_empty() {
-            "No containers found. Press r to refresh."
+            NO_CONTAINERS
         } else {
             "No containers match the current filter."
         };
@@ -378,7 +382,7 @@ pub(super) fn render_images_table(module: &mut DockerModule, frame: &mut Frame, 
     ));
 
     if filtered.is_empty() {
-        let p = Paragraph::new("No images. Press p to pull one.")
+        let p = Paragraph::new(NO_IMAGES)
             .style(Style::default().fg(theme::fg_muted()))
             .block(block);
         module.image_table_state.select(None);
@@ -488,7 +492,7 @@ pub(super) fn render_networks_table(module: &mut DockerModule, frame: &mut Frame
     ));
 
     if filtered.is_empty() {
-        let p = Paragraph::new("No networks found. Press r to refresh.")
+        let p = Paragraph::new(NO_NETWORKS)
             .style(Style::default().fg(theme::fg_muted()))
             .block(block);
         module.network_table_state.select(None);
@@ -575,7 +579,7 @@ pub(super) fn render_volumes_table(module: &mut DockerModule, frame: &mut Frame,
     ));
 
     if filtered.is_empty() {
-        let p = Paragraph::new("No volumes found. Press r to refresh.")
+        let p = Paragraph::new(NO_VOLUMES)
             .style(Style::default().fg(theme::fg_muted()))
             .block(block);
         module.volume_table_state.select(None);

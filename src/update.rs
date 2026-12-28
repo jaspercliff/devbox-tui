@@ -1,4 +1,4 @@
-//! Version reporting, release update checks and self-update.
+//! Version reporting, release update checks and `x update`.
 //!
 //! Release assets are published by `.github/workflows/release.yml` on every
 //! `v*` tag. The updater talks to the GitHub Releases API, downloads the raw
@@ -241,14 +241,14 @@ pub fn spawn_startup_check(tx: mpsc::UnboundedSender<Action>) {
     tokio::spawn(async move {
         if let Some(tag) = startup_check(interval_hours).await {
             let _ = tx.send(Action::Notify {
-                message: format!("New version {tag} available · run: x self-update"),
+                message: format!("New version {tag} available · run: x update"),
                 is_error: false,
             });
         }
     });
 }
 
-/// `x --check-update` / `x self-update` implementation.
+/// `x update [--check] [--force]` implementation.
 pub async fn run_self_update(check_only: bool, force: bool) -> Result<()> {
     let release = fetch_latest().await?;
     let latest = release
@@ -381,7 +381,7 @@ fn replace_current_exe(bytes: &[u8]) -> Result<()> {
         }
         result.with_context(|| {
             format!(
-                "failed to self-update {}; check permissions or upgrade with your package manager (apt/dnf/brew)",
+                "failed to update {}; check permissions or upgrade with your package manager (apt/dnf/brew)",
                 exe.display()
             )
         })
@@ -389,7 +389,7 @@ fn replace_current_exe(bytes: &[u8]) -> Result<()> {
     #[cfg(not(unix))]
     {
         let _ = bytes;
-        bail!("self-update is only supported on macOS and Linux")
+        bail!("update is only supported on macOS and Linux")
     }
 }
 

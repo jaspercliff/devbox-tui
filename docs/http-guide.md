@@ -79,7 +79,7 @@ docs: |-
 ```
 
 - 兼容性：该标记是标准 `docs` 里的 HTML 注释，不新增请求级字段，符合 OpenCollection 1.0；Bruno 打开集合可正常查看与发送请求，渲染文档时会忽略该注释。
-- 源码链接小框：`doc` 面板上方单独渲染一个 `code` 小框，显示 `⚡ SysUserController.java:31 · getById`（手工绑定带 `manual` 标记）与 `gd:jump` / `gl:relink` 提示；文档内容在下方 `doc` 面板中，隐藏原始注释；窄屏时目标路径自动换行。按 `Space R` 编辑文档时会保留标记，`Esc` 应用文档内容后自动重新附加。
+- 源码链接小框：`doc` 面板上方单独渲染一个 `code` 小框，显示 `⚡ SysUserController.java:31 · getById`（手工绑定带 `manual` 标记）；文档内容在下方 `doc` 面板中，隐藏原始注释；窄屏时目标路径自动换行。按 `Space R` 编辑文档时会保留标记，`Esc` 应用文档内容后自动重新附加。
 - 自动生成：Spring Boot 应用只需引入 springdoc 并通过 `OperationCustomizer` 注入 `x-java-handler`（`FQCN#method`）；请求集合由 x 的 Rust 生成器生成（Java 仓库不再需要生成器模块）：
   ```bash
   # 在代码仓库根目录（含 settings.gradle.kts / .git）执行，自动输出到 <repo>/requests

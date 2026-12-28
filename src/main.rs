@@ -1,5 +1,6 @@
 mod action;
 mod app;
+mod cli;
 mod click;
 mod config;
 mod editor;
@@ -21,22 +22,6 @@ use tokio::{process::Command, sync::mpsc};
 
 use crate::{action::Action, app::App, tui::Tui};
 
-fn print_help() {
-    println!(
-        "xdeck {} — All-in-one Neovim-style developer TUI\n",
-        update::CURRENT_VERSION
-    );
-    println!("Usage:");
-    println!("  xdeck [todo|docker|http|git|utils|1-5]");
-    println!("  xdeck --version              Print version");
-    println!("  xdeck --check-update         Check GitHub Releases for a newer version");
-    println!("  xdeck self-update [--check] [--force]");
-    println!("                                    Download and install the latest release");
-    println!("  xdeck api sync [options]     Generate OpenCollection requests from OpenAPI");
-    println!("  xdeck --help                 Show this help");
-    println!("\nAliases: `x` after installing with install.sh, Homebrew, apt, dnf or Docker.");
-}
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,49 +32,24 @@ async fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let first = args.first().map(String::as_str);
-    match first {
-        Some("-h" | "--help") => {
-            print_help();
+    let cli_tab = match cli::parse(&args)? {
+        cli::CliCommand::Help => {
+            print!("{}", cli::help_text(update::CURRENT_VERSION));
             return Ok(());
         }
-        Some("-V" | "--version" | "version") => {
-            println!("xdeck {}", update::CURRENT_VERSION);
+        cli::CliCommand::Version => {
+            println!("{} {}", cli::NAME, update::CURRENT_VERSION);
             return Ok(());
         }
-        Some("--check-update") => {
-            update::run_self_update(true, false).await?;
+        cli::CliCommand::Update { check, force } => {
+            update::run_self_update(check, force).await?;
             return Ok(());
         }
-        Some("api") => {
-            crate::ocgen::run(&args[1..]).await?;
+        cli::CliCommand::Api(args) => {
+            crate::ocgen::run(&args).await?;
             return Ok(());
         }
-        Some("self-update" | "update" | "upgrade" | "--update") => {
-            let mut check_only = false;
-            let mut force = false;
-            for arg in &args[1..] {
-                match arg.as_str() {
-                    "--check" | "--check-only" => check_only = true,
-                    "--force" => force = true,
-                    other => {
-                        anyhow::bail!("unknown option for self-update: {other}");
-                    }
-                }
-            }
-            update::run_self_update(check_only, force).await?;
-            return Ok(());
-        }
-        _ => {}
-    }
-
-    let cli_tab = match first {
-        Some("todo" | "1") => Some(0),
-        Some("docker" | "2") => Some(1),
-        Some("http" | "3") => Some(2),
-        Some("git" | "4") => Some(3),
-        Some("utils" | "5") => Some(4),
-        _ => None,
+        cli::CliCommand::Tui { tab } => tab,
     };
 
     let config = crate::config::get();

@@ -1,6 +1,9 @@
 use super::*;
 use crate::click::{self, Click};
 
+const SENDING_MESSAGE: &str = "Sending request...";
+const NO_RESPONSE: &str = "No response yet.";
+
 pub(crate) fn render_response_pane(module: &HttpModule, frame: &mut Frame, area: Rect) {
     click::add(area, Click::Module(PANE, 3, 0));
     let active = module.focus == HttpFocus::Response;
@@ -96,7 +99,7 @@ pub(crate) fn render_response_pane(module: &HttpModule, frame: &mut Frame, area:
     let block = theme::panel_block(active).title(Line::from(title_spans));
 
     if module.is_sending {
-        let p = Paragraph::new("Sending request... (Press Esc to cancel)")
+        let p = Paragraph::new(SENDING_MESSAGE)
             .style(Style::default().fg(theme::yellow()))
             .block(block);
         frame.render_widget(p, area);
@@ -113,7 +116,7 @@ pub(crate) fn render_response_pane(module: &HttpModule, frame: &mut Frame, area:
     }
 
     let Some(resp) = &module.response else {
-        let p = Paragraph::new("Press [s] to send the request.")
+        let p = Paragraph::new(NO_RESPONSE)
             .style(Style::default().fg(theme::fg_muted()))
             .block(block);
         frame.render_widget(p, area);
