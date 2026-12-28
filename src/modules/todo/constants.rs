@@ -11,7 +11,7 @@ pub const SIDEBAR_REPO_GROUP_LABEL: &str = " Git 仓库 ";
 pub const SIDEBAR_REPO_ICON: &str = "⑂";
 pub const SIDEBAR_SEPARATOR_CHAR: char = '─';
 pub const REPO_COLLECTION_EMPTY_TITLE: &str = " ✦ 这个仓库集合还是空的";
-pub const REPO_COLLECTION_EMPTY_HINT: &str = "   按 o 在「";
+pub const REPO_COLLECTION_EMPTY_HINT: &str = "   按 n 在「";
 pub const REPO_COLLECTION_EMPTY_HINT_END: &str = "」中新建待办";
 pub const MSG_REPO_COLLECTION_MANAGED: &str = "仓库集合由 Git 自动管理，不能重命名或删除";
 pub const MSG_REPO_COLLECTION_CONFLICT: &str = "该名称已被仓库集合占用";
@@ -190,6 +190,7 @@ pub const CMD_REPEAT: &str = "repeat";
 pub const MSG_BATCH_HINT: &str =
     " 批量：Space m 移动 · t 标签 · p 优先级 · D 截止 · a 归档 · x 删除 · Esc 取消";
 pub const KEY_MULTI: char = 'v';
+pub const KEY_NEW_TODO: char = 'n';
 pub const LEADER_MOVE: char = 'm';
 pub const LEADER_PRIORITY: char = 'p';
 pub const LEADER_DUE: char = 'D';
@@ -725,9 +726,9 @@ pub const UI_NO_FILTER_MATCH_PREFIX: &str = " ✦ 没有匹配「";
 pub const UI_NO_FILTER_MATCH_SUFFIX: &str = "」的待办";
 pub const UI_FILTER_CLEAR_HINT: &str = "   按 / 修改关键词，Esc 清除过滤";
 pub const UI_EMPTY_ALL_TITLE: &str = " ✦ 还没有待办";
-pub const UI_EMPTY_ALL_HINT: &str = "   按 o 新建一条";
+pub const UI_EMPTY_ALL_HINT: &str = "   按 n 新建一条";
 pub const UI_EMPTY_COLLECTION_TITLE: &str = " ✦ 这个集合还是空的";
-pub const UI_EMPTY_COLLECTION_HINT_PREFIX: &str = "   按 o 在「";
+pub const UI_EMPTY_COLLECTION_HINT_PREFIX: &str = "   按 n 在「";
 pub const UI_EMPTY_COLLECTION_HINT_SUFFIX: &str = "」中新建待办";
 pub const UI_EMPTY_ARCHIVE_TITLE: &str = " ✦ 归档是空的";
 pub const UI_EMPTY_ARCHIVE_HINT: &str = "   完成超过 7 天的待办会自动归档到这里";
@@ -788,7 +789,7 @@ pub const KEYBINDINGS_SIDEBAR: &[(&str, &str)] = &[
     ("j/k gg/G", "选集合"),
     ("Enter/l", "进入列表"),
     ("/", "搜索过滤"),
-    ("o", "新建集合"),
+    ("n", "新建待办"),
     ("i", "重命名集合"),
     ("dd/x", "删除集合"),
     ("u", "撤销"),
@@ -802,6 +803,7 @@ pub const KEYBINDINGS_ARCHIVE: &[(&str, &str)] = &[
     ("Space c", "清空归档"),
     ("Space v", "返回 All"),
     ("/", "搜索过滤"),
+    ("n", "新建"),
     ("Space T", "标签过滤"),
     ("Space e/i", "导出/导入MD"),
     ("Space w", "提醒列表"),
@@ -814,7 +816,7 @@ pub const KEYBINDINGS_BOARD: &[(&str, &str)] = &[
     ("Space hjkl", "换列/排序"),
     ("v / Shift+↑↓ / Space V", "多选/连选/选中当前列"),
     ("/", "搜索过滤"),
-    ("o", "新建"),
+    ("n", "新建"),
     ("i/Enter", "编辑"),
     ("dd/x", "删除(dd 直删)"),
     ("u", "撤销"),

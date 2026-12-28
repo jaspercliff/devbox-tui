@@ -1230,7 +1230,7 @@ fn test_future_store_version_is_backed_up_and_read_only() {
     m.read_only = true;
     m.handle_key(
         crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Char('o'),
+            crossterm::event::KeyCode::Char('n'),
             crossterm::event::KeyModifiers::NONE,
         ),
         &tx,
@@ -1852,4 +1852,49 @@ fn test_persist_is_debounced_and_flushed_on_tick_and_drop() {
     let json = std::fs::read_to_string(&path).expect("pending write flushed on drop");
     assert!(json.contains("third"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_new_todo_uses_n_and_modal_captures_global_keys() {
+    let (mut m, tx, _rx) = module_with(vec![]);
+    assert!(!m.is_capturing_input());
+
+    // Board: `n` opens the new-todo prompt, `o` no longer does.
+    m.handle_key(key(KeyCode::Char('o')), &tx);
+    assert_eq!(m.modal, TodoModal::None);
+    m.handle_key(key(KeyCode::Char('n')), &tx);
+    assert_eq!(
+        m.modal,
+        TodoModal::New {
+            buffer: String::new()
+        }
+    );
+    assert!(
+        m.is_capturing_input(),
+        "an open modal must capture global shortcuts"
+    );
+
+    // Typing `q` stays in the title instead of triggering the global quit key.
+    m.handle_key(key(KeyCode::Char('q')), &tx);
+    assert_eq!(
+        m.modal,
+        TodoModal::New {
+            buffer: "q".to_string()
+        }
+    );
+    m.handle_key(key(KeyCode::Enter), &tx);
+    assert_eq!(m.modal, TodoModal::None);
+    assert_eq!(m.store.items.len(), 1);
+    assert_eq!(m.store.items[0].title, "q");
+
+    // Archive list also uses `n`; the sidebar opens the new-todo prompt on `n`.
+    m.toggle_archive_view();
+    m.handle_key(key(KeyCode::Char('n')), &tx);
+    assert!(matches!(m.modal, TodoModal::New { .. }));
+    m.handle_key(key(KeyCode::Esc), &tx);
+    m.handle_key(key(KeyCode::Tab), &tx);
+    assert_eq!(m.focus, TodoFocus::Sidebar);
+    m.handle_key(key(KeyCode::Char('n')), &tx);
+    assert!(matches!(m.modal, TodoModal::New { .. }));
+    assert!(m.is_capturing_input());
 }

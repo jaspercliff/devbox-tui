@@ -492,7 +492,7 @@ fn test_delete_requires_confirmation() {
 #[test]
 fn test_keyboard_flow_with_modal() {
     let (mut m, tx, _rx) = module_with(vec![]);
-    m.handle_key(key(KeyCode::Char('o')), &tx);
+    m.handle_key(key(KeyCode::Char('n')), &tx);
     assert!(matches!(m.modal, TodoModal::New { .. }));
     for ch in "abc".chars() {
         m.handle_key(key(KeyCode::Char(ch)), &tx);

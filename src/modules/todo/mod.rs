@@ -84,6 +84,12 @@ impl Module for TodoModule {
         "Todo"
     }
 
+    /// Any open modal captures keys so global shortcuts (`q` quit, `?` help,
+    /// `1`-`5` tab switch, `:` command) never fire while typing in a Todo input.
+    fn is_capturing_input(&self) -> bool {
+        !matches!(self.modal, TodoModal::None)
+    }
+
     fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
         if self.read_only && !Self::is_readonly_safe_key(key) {
             Self::notify(tx, MSG_READ_ONLY.to_string(), true);

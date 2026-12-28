@@ -977,11 +977,10 @@ impl TodoModule {
             KeyCode::Char('k') | KeyCode::Up => {
                 self.select_sidebar(self.sidebar_selected.saturating_sub(1));
             }
-            KeyCode::Char('n') => {
-                self.select_sidebar((self.sidebar_selected + 1).min(entries_len - 1));
-            }
-            KeyCode::Char('N') => {
-                self.select_sidebar(self.sidebar_selected.saturating_sub(1));
+            KeyCode::Char(KEY_NEW_TODO) => {
+                self.modal = TodoModal::New {
+                    buffer: String::new(),
+                };
             }
             KeyCode::Char('g') => self.pending_g = true,
             KeyCode::Char('G') => self.select_sidebar(entries_len.saturating_sub(1)),
@@ -1111,7 +1110,7 @@ impl TodoModule {
                 self.selected_subtask = None;
                 self.focus = TodoFocus::Sidebar;
             }
-            KeyCode::Char('o') => {
+            KeyCode::Char(KEY_NEW_TODO) => {
                 self.modal = TodoModal::New {
                     buffer: String::new(),
                 };
@@ -1131,16 +1130,6 @@ impl TodoModule {
                 } else {
                     self.clear_filter(tx);
                 }
-            }
-            KeyCode::Char('n') => {
-                if col_len > 0 {
-                    self.board_selected = (self.board_selected + 1).min(col_len - 1);
-                    self.selected_subtask = None;
-                }
-            }
-            KeyCode::Char('N') => {
-                self.board_selected = self.board_selected.saturating_sub(1);
-                self.selected_subtask = None;
             }
             KeyCode::Char('d') => self.pending_d = true,
             KeyCode::Char('x') | KeyCode::Delete => self.request_delete_targets(tx),
@@ -1296,14 +1285,6 @@ impl TodoModule {
             KeyCode::Char('k') | KeyCode::Up => {
                 self.list_selected = self.list_selected.saturating_sub(1);
             }
-            KeyCode::Char('n') => {
-                if len > 0 {
-                    self.list_selected = (self.list_selected + 1).min(len - 1);
-                }
-            }
-            KeyCode::Char('N') => {
-                self.list_selected = self.list_selected.saturating_sub(1);
-            }
             KeyCode::Char('g') => self.pending_g = true,
             KeyCode::Char('G') => self.list_selected = len.saturating_sub(1),
             KeyCode::Char('h') | KeyCode::Left | KeyCode::Tab | KeyCode::BackTab => {
@@ -1311,7 +1292,7 @@ impl TodoModule {
                 self.space_pending = false;
             }
             KeyCode::Char(' ') => self.space_pending = true,
-            KeyCode::Char('o') => {
+            KeyCode::Char(KEY_NEW_TODO) => {
                 self.modal = TodoModal::New {
                     buffer: String::new(),
                 };
