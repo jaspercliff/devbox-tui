@@ -95,7 +95,6 @@ impl TodoModule {
             board_scroll_offset: 0,
             space_pending: false,
             pending_g: false,
-            pending_d: false,
             filter: String::new(),
             tag_filter: None,
             drag: None,

@@ -1312,8 +1312,6 @@ pub struct TodoModule {
     pub space_pending: bool,
     /// `g` motion prefix armed: `gg` jumps to the first entry.
     pub pending_g: bool,
-    /// `d` operator prefix armed: `dd` deletes the selected entry.
-    pub pending_d: bool,
     /// Case-insensitive substring filter applied to visible todo titles/tags/notes.
     pub filter: String,
     /// Active tag filter (exact, case-insensitive match against `TodoItem::tags`).

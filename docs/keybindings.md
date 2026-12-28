@@ -57,12 +57,12 @@
 - `:repeat <规则>`：任务重复，支持 `daily` / `weekdays` / `weekly` / `monthly` / `every 3d` / `every 2w` / `weekdays mon,wed` / `nth 2,wed` / `off`；`:repeat until <日期|clear>` / `:repeat times <n|clear>` 设置重复限制
 - `:sort [manual|priority|due|created]`：只读排序视图（看板 `Space O` 循环切换）
 - `:cicon <集合> <图标|clear>` / `:ccolor <集合> <颜色|clear>`：集合图标（单字符）与颜色（`red` / `green` / `yellow` / `blue` / `magenta` / `cyan` / `orange` / `gray`）
-- 看板子任务行：鼠标点击子任务行可直接选中、点击状态图标直接勾选、双击编辑、按住拖拽排序（点击父任务行或元信息行选中父任务）；`j` 进入子任务后 `j`/`k` 移动、`Enter`/`Space` 勾选、`i` 编辑、`o` 在其后新建、`x`/`Delete` 删除、`Space F` 折叠 / 展开、`Space J`/`Space K` 调整顺序、`Space P` 提升为独立待办、`Esc` 回到父任务；全部子任务完成自动完成父任务（取消勾选则父任务回到进行中）
+- 看板子任务行：鼠标点击子任务行可直接选中、点击状态图标直接勾选、双击编辑、按住拖拽排序（点击父任务行或元信息行选中父任务）；`j` 进入子任务后 `j`/`k` 移动、`Enter`/`Space` 勾选、`i` 编辑、`o` 在其后新建、`x` 删除、`Space F` 折叠 / 展开、`Space J`/`Space K` 调整顺序、`Space P` 提升为独立待办、`Esc` 回到父任务；全部子任务完成自动完成父任务（取消勾选则父任务回到进行中）
 - 看板鼠标：点击与拖拽均按实际渲染行高和当前滚动位置命中条目 / 子任务行；点击列头只切换列，不会误触发条目拖拽
 - `:today` / `:overdue`：过滤今日到期 / 已逾期待办
 - `:frombranch`：根据当前 Git 分支创建或跳转到关联待办
 - `:branch` / `:gitbranch`：打开 Git 分支命名框
-- 看板键位：`n` 新建待办（集合栏 `N` 新建集合）；`v` 多选、`Shift+↑`/`Shift+↓` 连选、`Space V` 选中当前列；`Space m` 移动、`Space p` 优先级、`Space D` 截止、`Space n` 备注、`Space s` 子任务、`Space d` 详情、`Space q` 任务重复、`Space z` 稍后提醒、`Space w` 提醒列表、`Space O` 排序视图、`Space F` 折叠子任务、`Space i` 导入 Markdown；`dd` 直接删除（可撤销），`x` / `Delete` 删除需确认；`u` 多步撤销（最多 30 步且总快照 ≤ 4 MiB）；`Esc` 清除多选 / 过滤；输入弹窗打开时所有按键（包括 `q`、`?`、`1`–`5`、`:`）都输入到文本框，不会触发全局快捷键
+- 看板键位：`n` 新建待办（集合栏 `N` 新建集合）；`v` 多选、`Shift+↑`/`Shift+↓` 连选、`Space V` 选中当前列；`Space m` 移动、`Space p` 优先级、`Space D` 截止、`Space n` 备注、`Space s` 子任务、`Space d` 详情、`Space q` 任务重复、`Space z` 稍后提醒、`Space w` 提醒列表、`Space O` 排序视图、`Space F` 折叠子任务、`Space i` 导入 Markdown；`x` 删除需确认；`u` 多步撤销（最多 30 步且总快照 ≤ 4 MiB）；`Esc` 清除多选 / 过滤；输入弹窗打开时所有按键（包括 `q`、`?`、`1`–`5`、`:`）都输入到文本框，不会触发全局快捷键
 - 提醒重复：`Space R` 循环 不重复 → 每天 → 工作日 → 每周 → 每月；`:repeat <规则>` 支持 `every 3d` / `every 2w` / `weekdays mon,wed` / `nth 2,wed` / `until` / `times` 等扩展规则
 - `b` 一键生成 `feat/xxx` 分支名（英文标题直接生成并复制，中文标题弹出命名框），生成后关联到当前待办并把「未开始」推进为「进行中」；`B` 打开命名框切换前缀（`Tab` / `←` / `→`）、选择候选名（`↑` / `↓`）或自定义名称，`Enter` 生成并创建分支；命名框内 `Ctrl+G` 调用配置的 AI 命令（默认本机 `opencode run`）让 AI 生成分支名草稿；`Space f` 根据当前分支创建 / 跳转待办
 

@@ -688,7 +688,7 @@ impl TodoModule {
                             self.modal = TodoModal::Subtasks { id, selected };
                         }
                     }
-                    KeyCode::Char('x') | KeyCode::Delete => {
+                    KeyCode::Char('x') => {
                         if selected >= 1 {
                             let remaining = self.delete_subtask(id, selected - 1, tx);
                             selected = selected.min(remaining);
@@ -933,32 +933,11 @@ impl TodoModule {
         }
     }
 
-    /// `dd`: delete immediately (undoable via `u`), batch-aware.
-    fn delete_targets_direct(&mut self, tx: &mpsc::UnboundedSender<Action>) {
-        let ids = self.target_ids();
-        if ids.is_empty() {
-            Self::notify(tx, MSG_NO_TARGET.to_string(), true);
-            return;
-        }
-        if ids.len() == 1 {
-            self.delete_selected(ids[0], tx);
-        } else {
-            self.delete_batch(&ids, tx);
-        }
-    }
-
     pub(super) fn handle_sidebar_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
         if self.pending_g {
             self.pending_g = false;
             if key.code == KeyCode::Char('g') {
                 self.select_sidebar(0);
-            }
-            return;
-        }
-        if self.pending_d {
-            self.pending_d = false;
-            if key.code == KeyCode::Char('d') {
-                self.delete_sidebar_entry(tx);
             }
             return;
         }
@@ -1006,7 +985,6 @@ impl TodoModule {
                 }
                 _ => Self::notify(tx, MSG_ALL_ARCHIVE_LOCKED_RENAME.to_string(), true),
             },
-            KeyCode::Char('d') => self.pending_d = true,
             KeyCode::Char('x') => self.delete_sidebar_entry(tx),
             KeyCode::Char('u') => self.undo_last(tx),
             _ => {}
@@ -1035,13 +1013,6 @@ impl TodoModule {
             if key.code == KeyCode::Char('g') {
                 self.board_selected = 0;
                 self.selected_subtask = None;
-            }
-            return;
-        }
-        if self.pending_d {
-            self.pending_d = false;
-            if key.code == KeyCode::Char('d') {
-                self.delete_targets_direct(tx);
             }
             return;
         }
@@ -1131,8 +1102,7 @@ impl TodoModule {
                     self.clear_filter(tx);
                 }
             }
-            KeyCode::Char('d') => self.pending_d = true,
-            KeyCode::Char('x') | KeyCode::Delete => self.request_delete_targets(tx),
+            KeyCode::Char('x') => self.request_delete_targets(tx),
             KeyCode::Char('u') => self.undo_last(tx),
             _ => {}
         }
@@ -1219,7 +1189,7 @@ impl TodoModule {
                 }
                 true
             }
-            KeyCode::Char('x') | KeyCode::Delete => {
+            KeyCode::Char('x') => {
                 if let Some(id) = self.selected_item_id() {
                     let remaining = self.delete_subtask(id, sub_idx, tx);
                     self.selected_subtask = if remaining == 0 {
@@ -1234,7 +1204,6 @@ impl TodoModule {
                 self.selected_subtask = None;
                 true
             }
-            KeyCode::Char('d') => true,
             _ => {
                 self.selected_subtask = None;
                 false
@@ -1260,13 +1229,6 @@ impl TodoModule {
             self.pending_g = false;
             if key.code == KeyCode::Char('g') {
                 self.list_selected = 0;
-            }
-            return;
-        }
-        if self.pending_d {
-            self.pending_d = false;
-            if key.code == KeyCode::Char('d') {
-                self.delete_targets_direct(tx);
             }
             return;
         }
@@ -1300,8 +1262,7 @@ impl TodoModule {
             KeyCode::Char('i') | KeyCode::Enter | KeyCode::Char('u') => {
                 self.restore_selected(tx);
             }
-            KeyCode::Char('d') => self.pending_d = true,
-            KeyCode::Char('x') | KeyCode::Delete => self.request_delete_targets(tx),
+            KeyCode::Char('x') => self.request_delete_targets(tx),
             KeyCode::Char('/') => self.open_filter(),
             KeyCode::Esc => self.clear_filter(tx),
             _ => {}

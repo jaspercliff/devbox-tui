@@ -1904,3 +1904,39 @@ fn test_new_todo_uses_n_and_modal_captures_global_keys() {
     assert!(matches!(m.modal, TodoModal::New { .. }));
     assert!(m.is_capturing_input());
 }
+
+#[test]
+fn test_dd_is_gone_and_x_deletes_todo_and_collection() {
+    let (mut m, tx, _rx) = module_with(vec![item(1, "one", TodoStatus::Todo)]);
+    m.store.collections = vec!["work".to_string()];
+
+    // Board: `dd` no longer opens or confirms a delete; `x` still asks.
+    m.focus = TodoFocus::List;
+    press(&mut m, "d", &tx);
+    press(&mut m, "d", &tx);
+    assert_eq!(m.modal, TodoModal::None);
+    assert_eq!(m.store.items.len(), 1);
+    press(&mut m, "x", &tx);
+    assert!(matches!(m.modal, TodoModal::ConfirmDelete { .. }));
+    m.handle_key(key(KeyCode::Char('n')), &tx);
+    assert_eq!(m.store.items.len(), 1);
+
+    // Delete key is no longer a delete alias.
+    m.handle_key(key(KeyCode::Delete), &tx);
+    assert_eq!(m.modal, TodoModal::None);
+
+    // Sidebar: `dd` does nothing; `x` opens the collection delete confirm.
+    m.select_sidebar(1);
+    m.focus = TodoFocus::Sidebar;
+    press(&mut m, "d", &tx);
+    press(&mut m, "d", &tx);
+    assert_eq!(m.modal, TodoModal::None);
+    assert_eq!(m.store.collections, vec!["work".to_string()]);
+    press(&mut m, "x", &tx);
+    assert_eq!(
+        m.modal,
+        TodoModal::ConfirmDeleteCollection {
+            name: "work".to_string()
+        }
+    );
+}

@@ -243,7 +243,7 @@ fn test_collection_rename_and_delete_moves_items_to_all() {
     m.select_sidebar(1);
     m.handle_key(key(KeyCode::Tab), &tx); // list -> sidebar
     assert_eq!(m.focus, TodoFocus::Sidebar);
-    press(&mut m, "dd", &tx);
+    press(&mut m, "x", &tx);
     assert_eq!(
         m.modal,
         TodoModal::ConfirmDeleteCollection {
@@ -254,7 +254,7 @@ fn test_collection_rename_and_delete_moves_items_to_all() {
     m.handle_key(key(KeyCode::Char('n')), &tx);
     assert_eq!(m.store.collections.len(), 2);
 
-    press(&mut m, "dd", &tx);
+    press(&mut m, "x", &tx);
     m.handle_key(key(KeyCode::Char('y')), &tx);
     assert_eq!(m.store.collections, vec!["生活".to_string()]);
     assert_eq!(m.store.items.len(), 1);

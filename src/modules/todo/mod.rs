@@ -98,7 +98,6 @@ impl Module for TodoModule {
         if self.handle_modal_key(key, tx) {
             self.space_pending = false;
             self.pending_g = false;
-            self.pending_d = false;
             return;
         }
         match self.focus {
