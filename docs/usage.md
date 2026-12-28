@@ -65,7 +65,7 @@ x self-update           # 下载、校验并自更新到最新版本（--check /
 | **Docker** 子标签 / 容器-镜像-网络-卷-Compose 列表行 / 详情页 Logs-Inspect-Stats | 切换子标签、选中行（Compose 行加载项目日志）、切换详情页 | 编辑 / 执行当前项 |
 | **Docker** 文件浏览器条目 / 弹窗按钮（Copy、Goto、Compose 项目操作）/ 连接选择器行 | 选中文件条目、触发拷贝或路径跳转、执行项目操作、选中连接 | — |
 | **HTTP** 侧栏 Collections-History / 请求与响应标签 / Params-Headers-Form 行 / `▶ Send` 按钮 | 切换标签、选中行（双击编辑行）、发送请求 | URL 输入框进入编辑、Raw Body 进入编辑 |
-| **Git** Files/Branches/Log/Stashes/Worktrees 标签 / 列表行 / 详情窗格 / 提交信息框 | 切换子标签、选中并加载 Diff、切换焦点；Log 详情中点击变更文件显示该文件对比；Stashes 详情点击文件树查看单文件 diff；Files 视图点击 `Commit Message` 框聚焦输入 | 分支：Checkout；文件：冲突菜单；Worktree：切换仓库；Stashes 文件树：查看文件 diff |
+| **Git** Files/Branches/Stashes/Worktrees 标签（Log 列表常驻左侧底部）/ 列表行 / 详情窗格 / 提交信息框 | 切换子视图、选中并加载 Diff、切换焦点（点击 Log 列表行即聚焦 Log 并显示提交详情）；Log 详情中点击变更文件显示该文件对比；Stashes 详情点击文件树查看单文件 diff；Files 视图点击 `Commit Message` 框聚焦输入 | 分支：Checkout；文件：冲突菜单；Worktree：切换仓库；Stashes 文件树：查看文件 diff |
 | **Utils** 顶部工具标签 / 输入与输出窗格 / 端口列表 | 切换工具、切换焦点、选中端口 | 输入窗格进入编辑；端口列表触发 Kill 确认 |
 | 各模块确认 / 输入弹窗 | 点击按钮即确认或取消 | — |
 

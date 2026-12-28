@@ -722,6 +722,15 @@ impl GitModule {
         }
     }
 
+    /// Bottom pane of the stacked sidebar: Log is always shown there except
+    /// while Stashes / Worktrees temporarily replace it.
+    pub(crate) fn sidebar_extra_tab(&self) -> GitSubTab {
+        match self.sub_tab {
+            GitSubTab::Stashes | GitSubTab::Worktrees => self.sub_tab,
+            GitSubTab::Files | GitSubTab::Branches | GitSubTab::Log => GitSubTab::Log,
+        }
+    }
+
     /// Switch the active sub-tab and remember the secondary slot when relevant.
     pub(crate) fn set_sub_tab(&mut self, tab: GitSubTab) {
         self.sub_tab = tab;

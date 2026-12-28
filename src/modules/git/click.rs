@@ -65,7 +65,7 @@ impl GitModule {
                         self.focus = GitFocus::List;
                     }
                     PANE_EXTRA => {
-                        let tab = self.extra_sub_tab;
+                        let tab = self.sidebar_extra_tab();
                         self.set_sub_tab(tab);
                         self.focus = GitFocus::List;
                     }

@@ -122,6 +122,30 @@ async fn test_render_conflict_three_columns() {
 }
 
 #[tokio::test]
+async fn test_log_pane_visible_by_default_without_log_tab() {
+    const LOG_TAB_LABEL: &str = "Log";
+    let mut module = demo_module();
+    assert_eq!(module.sub_tab, GitSubTab::Files);
+    module.log_mode = GitLogMode::List;
+    module.commits = vec![GitCommitItem {
+        hash: COMMIT_HASH.to_string(),
+        author: COMMIT_AUTHOR.to_string(),
+        date: COMMIT_DATE.to_string(),
+        subject: COMMIT_SUBJECT.to_string(),
+    }];
+    module.commit_state.select(Some(0));
+    let lines = render_lines(&mut module);
+    let header = lines[..3].join("\n");
+    assert!(
+        !header.contains(&format!(" {LOG_TAB_LABEL} ")),
+        "header should not render a Log tab: {header}"
+    );
+    let text = lines.join("\n");
+    assert!(text.contains(LOG_TITLE));
+    assert!(text.contains(COMMIT_SUBJECT));
+}
+
+#[tokio::test]
 async fn test_render_log_uses_stacked_sidebar() {
     let mut module = demo_module();
     module.sub_tab = GitSubTab::Log;

@@ -1351,7 +1351,7 @@ impl GitModule {
     fn focus_sidebar_pane(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         let next = match self.sub_tab {
             GitSubTab::Files => GitSubTab::Branches,
-            GitSubTab::Branches => self.extra_sub_tab,
+            GitSubTab::Branches => self.sidebar_extra_tab(),
             _ => GitSubTab::Files,
         };
         self.switch_sub_tab(next, tx);

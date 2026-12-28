@@ -24,10 +24,9 @@ use super::modals::{
 use crate::click::{self, Click};
 use crate::theme;
 
-const TAB_DEFS: [(GitSubTab, &str); 5] = [
+const TAB_DEFS: [(GitSubTab, &str); 4] = [
     (GitSubTab::Files, TAB_TITLE_FILES),
     (GitSubTab::Branches, TAB_TITLE_BRANCHES),
-    (GitSubTab::Log, TAB_TITLE_LOG),
     (GitSubTab::Stashes, TAB_TITLE_STASHES),
     (GitSubTab::Worktrees, LABEL_WORKTREES),
 ];
@@ -119,7 +118,7 @@ pub fn render_git(module: &mut GitModule, frame: &mut Frame, area: Rect) {
         sidebar[2],
         Click::Module(click_kind::PANE, click_kind::PANE_EXTRA, 0),
     );
-    render_sidebar_pane(module, frame, sidebar[2], module.extra_sub_tab);
+    render_sidebar_pane(module, frame, sidebar[2], module.sidebar_extra_tab());
 
     match &module.input_mode {
         GitInputMode::CommitPrompt { buffer } => {
@@ -331,11 +330,6 @@ fn render_header(module: &GitModule, frame: &mut Frame, area: Rect) {
     let counts = [
         module.files.len(),
         module.branches.len(),
-        if module.log_mode.is_graph() {
-            module.graph.len()
-        } else {
-            module.commits.len()
-        },
         module.stashes.len(),
         module.worktrees.len(),
     ];
@@ -443,15 +437,6 @@ fn add_list_row_hits(area: Rect, selected: Option<usize>, len: usize, row_h: u16
 }
 
 fn render_sidebar_pane(module: &mut GitModule, frame: &mut Frame, area: Rect, tab: GitSubTab) {
-    if tab.is_secondary() && module.sub_tab != tab {
-        let p = Paragraph::new(Line::from(Span::styled(
-            CMP_SIDEBAR_MORE_HINT,
-            Style::default().fg(theme::fg_muted()),
-        )))
-        .block(theme::panel_block(false));
-        frame.render_widget(p, area);
-        return;
-    }
     let active = module.focus == GitFocus::List && module.sub_tab == tab;
     render_list_for_tab(module, frame, area, tab, active);
 }

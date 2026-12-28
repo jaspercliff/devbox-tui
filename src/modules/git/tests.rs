@@ -537,6 +537,20 @@ fn test_detail_horizontal_scroll_keys_and_mouse() {
 }
 
 #[test]
+fn test_sidebar_extra_tab_defaults_to_log() {
+    let mut m = module_with_detail(1);
+    assert_eq!(m.sidebar_extra_tab(), GitSubTab::Log);
+    m.set_sub_tab(GitSubTab::Branches);
+    assert_eq!(m.sidebar_extra_tab(), GitSubTab::Log);
+    m.set_sub_tab(GitSubTab::Log);
+    assert_eq!(m.sidebar_extra_tab(), GitSubTab::Log);
+    m.set_sub_tab(GitSubTab::Stashes);
+    assert_eq!(m.sidebar_extra_tab(), GitSubTab::Stashes);
+    m.set_sub_tab(GitSubTab::Worktrees);
+    assert_eq!(m.sidebar_extra_tab(), GitSubTab::Worktrees);
+}
+
+#[test]
 fn test_secondary_tab_remembered_and_detail_scroll_reset() {
     use crate::modules::Module;
 
@@ -564,7 +578,9 @@ fn test_secondary_tab_remembered_and_detail_scroll_reset() {
         false,
         &tx,
     );
-    assert_eq!(m.sub_tab, GitSubTab::Stashes);
+    // Log is the permanent bottom sidebar pane, so clicking it from Branches
+    // focuses Log rather than restoring the previously visited Stashes tab.
+    assert_eq!(m.sub_tab, GitSubTab::Log);
 }
 
 #[test]
