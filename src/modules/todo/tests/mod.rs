@@ -506,6 +506,8 @@ fn test_keyboard_flow_with_modal() {
     // Create a collection through the sidebar modal flow.
     m.handle_key(key(KeyCode::Tab), &tx);
     m.handle_key(key(KeyCode::Char('o')), &tx);
+    assert_eq!(m.modal, TodoModal::None);
+    m.handle_key(key(KeyCode::Char('N')), &tx);
     assert!(matches!(m.modal, TodoModal::NewCollection { .. }));
     for ch in "工作".chars() {
         m.handle_key(key(KeyCode::Char(ch)), &tx);

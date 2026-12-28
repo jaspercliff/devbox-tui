@@ -191,6 +191,7 @@ pub const MSG_BATCH_HINT: &str =
     " 批量：Space m 移动 · t 标签 · p 优先级 · D 截止 · a 归档 · x 删除 · Esc 取消";
 pub const KEY_MULTI: char = 'v';
 pub const KEY_NEW_TODO: char = 'n';
+pub const KEY_NEW_COLLECTION: char = 'N';
 pub const LEADER_MOVE: char = 'm';
 pub const LEADER_PRIORITY: char = 'p';
 pub const LEADER_DUE: char = 'D';
@@ -790,6 +791,7 @@ pub const KEYBINDINGS_SIDEBAR: &[(&str, &str)] = &[
     ("Enter/l", "进入列表"),
     ("/", "搜索过滤"),
     ("n", "新建待办"),
+    ("N", "新建集合"),
     ("i", "重命名集合"),
     ("dd/x", "删除集合"),
     ("u", "撤销"),

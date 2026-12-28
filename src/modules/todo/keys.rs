@@ -989,7 +989,7 @@ impl TodoModule {
                 self.focus = TodoFocus::List;
                 self.space_pending = false;
             }
-            KeyCode::Char('o') => {
+            KeyCode::Char(KEY_NEW_COLLECTION) => {
                 self.modal = TodoModal::NewCollection {
                     buffer: String::new(),
                 };

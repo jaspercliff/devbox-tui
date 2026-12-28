@@ -1887,13 +1887,19 @@ fn test_new_todo_uses_n_and_modal_captures_global_keys() {
     assert_eq!(m.store.items.len(), 1);
     assert_eq!(m.store.items[0].title, "q");
 
-    // Archive list also uses `n`; the sidebar opens the new-todo prompt on `n`.
+    // Archive list also uses `n`; the sidebar uses `N` for collections and
+    // opens the new-todo prompt on `n`.
     m.toggle_archive_view();
     m.handle_key(key(KeyCode::Char('n')), &tx);
     assert!(matches!(m.modal, TodoModal::New { .. }));
     m.handle_key(key(KeyCode::Esc), &tx);
     m.handle_key(key(KeyCode::Tab), &tx);
     assert_eq!(m.focus, TodoFocus::Sidebar);
+    m.handle_key(key(KeyCode::Char('o')), &tx);
+    assert_eq!(m.modal, TodoModal::None);
+    m.handle_key(key(KeyCode::Char('N')), &tx);
+    assert!(matches!(m.modal, TodoModal::NewCollection { .. }));
+    m.handle_key(key(KeyCode::Esc), &tx);
     m.handle_key(key(KeyCode::Char('n')), &tx);
     assert!(matches!(m.modal, TodoModal::New { .. }));
     assert!(m.is_capturing_input());
