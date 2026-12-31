@@ -317,20 +317,21 @@ impl TodoModule {
         if self.last_area.width == 0 || self.last_area.height == 0 {
             return None;
         }
-        let x = abs_x.saturating_sub(self.last_area.x);
-        let y = abs_y.saturating_sub(self.last_area.y);
-        if x >= self.last_area.width || y >= self.last_area.height {
+        // Lay the board out from a local origin so every rect below shares the
+        // relative cursor coordinates. `last_area` sits below the global
+        // bufferline (y > 0), so mixing relative cursor coords with absolute
+        // layout rects would offset every hit by the top chrome height.
+        let area = Rect::new(0, 0, self.last_area.width, self.last_area.height);
+        let x = abs_x.checked_sub(self.last_area.x)?;
+        let y = abs_y.checked_sub(self.last_area.y)?;
+        if x >= area.width || y >= area.height {
             return None;
         }
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(0), Constraint::Length(1)])
-            .split(self.last_area);
-        let sidebar_w = sidebar_width(self.last_area.width);
+        let sidebar_w = sidebar_width(area.width);
         let body = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(sidebar_w), Constraint::Min(0)])
-            .split(chunks[0])[1];
+            .split(area)[1];
         let inner = theme::rounded_block().inner(body);
         if x < inner.x || y < inner.y || x >= inner.x + inner.width || y >= inner.y + inner.height {
             return None;
@@ -707,6 +708,7 @@ impl TodoModule {
             .collections
             .iter()
             .chain(self.store.repo_collections.iter())
+            .chain(self.store.repo_sub_collections.values().flatten())
             .cloned()
             .collect();
         let fallback = self.default_new_collection();

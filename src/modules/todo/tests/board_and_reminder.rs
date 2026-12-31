@@ -2,7 +2,7 @@ use super::*;
 use crate::modules::todo::*;
 
 #[test]
-fn test_s_key_no_longer_toggles_status_or_starts_flash() {
+fn test_s_opens_subtasks_instead_of_toggling_status() {
     let (mut m, tx, _rx) = module_with(vec![
         item(1, "fix bug", TodoStatus::Todo),
         item(2, "feature", TodoStatus::InProgress),
@@ -11,13 +11,15 @@ fn test_s_key_no_longer_toggles_status_or_starts_flash() {
     m.board_column = TodoColumn::InProgress;
     m.board_selected = 0;
 
-    // `s` used to toggle status / start flash; now it is a no-op in the board.
+    // `s` opens the subtask manager and never toggles status directly.
     m.handle_key(key(KeyCode::Char('s')), &tx);
     assert_eq!(m.store.items[1].status, TodoStatus::InProgress);
     assert_eq!(m.board_column, TodoColumn::InProgress);
     assert_eq!(m.board_selected, 0);
+    assert!(matches!(m.modal, TodoModal::Subtasks { id: 2, .. }));
+    m.modal = TodoModal::None;
 
-    // Same in the archive view.
+    // Same in the archive view: `s` is ignored.
     let mut archived = item(4, "archived note", TodoStatus::Done);
     archived.archived_at = Some("2026-12-24 17:00".to_string());
     let (mut a, tx, _rx) = module_with(vec![archived]);
@@ -27,9 +29,8 @@ fn test_s_key_no_longer_toggles_status_or_starts_flash() {
     assert!(a.store.items[0].is_archived());
     assert_eq!(a.list_selected, 0);
 
-    // Space prefix + h/l still moves items between columns.
-    m.handle_key(key(KeyCode::Char(' ')), &tx);
-    m.handle_key(key(KeyCode::Char('l')), &tx);
+    // Direct `L` moves items between columns without a prefix.
+    m.handle_key(key(KeyCode::Char('L')), &tx);
     assert_eq!(m.store.items[1].status, TodoStatus::Done);
     assert_eq!(m.board_column, TodoColumn::Done);
 }

@@ -14,7 +14,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
 /// Rendered cell width of a string in the TUI (ASCII = 1, CJK / emoji = 2).
@@ -483,6 +483,12 @@ pub(super) fn render_conflict_modal(
             "take incoming version",
         ),
         opt(
+            "b",
+            "Accept Both",
+            theme::cyan(),
+            "keep left and right sides",
+        ),
+        opt(
             "m / 3",
             "Mark Resolved",
             theme::green(),
@@ -496,13 +502,14 @@ pub(super) fn render_conflict_modal(
             Style::default().fg(theme::fg_muted()),
         )),
     ];
-    // Lines 0..3 are blank/file/state/blank; options are 4..8, cancel hint 10.
-    for (row, action) in (4..=8).enumerate() {
-        add_buttons_row(modal_area, row as u16, &[(0, 40)], |_| {
-            Click::Module(click_kind::CONFLICT, action as u16, 0)
+    // Lines 0..3 are blank/file/state/blank; options are 4..9, cancel hint 11.
+    let actions = [0u16, 1, 6, 2, 3, 5];
+    for (i, action) in actions.into_iter().enumerate() {
+        add_buttons_row(modal_area, 4 + i as u16, &[(0, 40)], |_| {
+            Click::Module(click_kind::CONFLICT, action, 0)
         });
     }
-    add_buttons_row(modal_area, 10, &[(0, 40)], |_| {
+    add_buttons_row(modal_area, 11, &[(0, 40)], |_| {
         Click::Module(click_kind::CONFLICT, 4, 0)
     });
     frame.render_widget(Paragraph::new(lines).block(block), modal_area);
@@ -767,10 +774,38 @@ pub(super) fn render_new_worktree_modal(frame: &mut Frame, area: Rect, buffer: &
     frame.render_widget(Paragraph::new(lines).block(block), modal_area);
 }
 
-pub(super) fn render_remove_worktree_modal(frame: &mut Frame, area: Rect, path: &str) {
-    let msg = format!("Remove worktree '{path}'?");
-    let modal_w = (msg.chars().count() as u16 + 8).max(46);
-    let modal_area = theme::centered_rect(area, modal_w, 9);
+pub(super) fn render_remove_worktree_modal(
+    frame: &mut Frame,
+    area: Rect,
+    path: &str,
+    branch: Option<&str>,
+    unmerged: bool,
+) {
+    let clean_path = super::text::sanitize_line(path);
+    let clean_branch = branch.map(super::text::sanitize_line);
+    let msg = MSG_REMOVE_WORKTREE_QUESTION.replace(PH_PATH, &clean_path);
+    let branch_line = clean_branch
+        .as_deref()
+        .map(|b| MSG_REMOVE_WORKTREE_BRANCH_LINE.replace(PH_BRANCH, b));
+    let unmerged_line = if unmerged {
+        clean_branch
+            .as_deref()
+            .map(|b| MSG_WORKTREE_BRANCH_UNMERGED.replace(PH_BRANCH, b))
+    } else {
+        None
+    };
+    let mut max_w = text_width(&msg).max(text_width(MSG_WORKTREE_REMOVE_WARNING));
+    if let Some(line) = &branch_line {
+        max_w = max_w.max(text_width(line));
+    }
+    if let Some(line) = &unmerged_line {
+        max_w = max_w.max(text_width(line));
+    }
+    let modal_w = (max_w as u16 + 8).max(46);
+    let modal_h = 11
+        + if branch_line.is_some() { 2 } else { 0 }
+        + if unmerged_line.is_some() { 2 } else { 0 };
+    let modal_area = theme::centered_rect(area, modal_w, modal_h);
     frame.render_widget(Clear, modal_area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -778,12 +813,12 @@ pub(super) fn render_remove_worktree_modal(frame: &mut Frame, area: Rect, path: 
         .border_style(Style::default().fg(theme::red()))
         .style(Style::default().bg(theme::bg_float()))
         .title(Span::styled(
-            " ⚠ Remove Worktree ",
+            TITLE_REMOVE_WORKTREE,
             Style::default()
                 .fg(theme::red())
                 .add_modifier(Modifier::BOLD),
         ));
-    let lines = vec![
+    let mut lines = vec![
         Line::from(""),
         Line::from(vec![
             Span::styled("  ", Style::default()),
@@ -798,27 +833,247 @@ pub(super) fn render_remove_worktree_modal(frame: &mut Frame, area: Rect, path: 
         Line::from(vec![
             Span::styled("  ", Style::default()),
             Span::styled(
-                " y ",
-                Style::default()
-                    .bg(theme::red())
-                    .fg(theme::bg())
-                    .add_modifier(Modifier::BOLD),
+                MSG_WORKTREE_REMOVE_WARNING,
+                Style::default().fg(theme::yellow()),
             ),
-            Span::styled(" Confirm     ", Style::default().fg(theme::fg_muted())),
-            Span::styled(
-                " n / Esc ",
-                Style::default()
-                    .bg(theme::border_inactive())
-                    .fg(theme::fg())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" Cancel", Style::default().fg(theme::fg_muted())),
         ]),
+        Line::from(""),
     ];
-    add_buttons_row(modal_area, 3, &[(1, 3), (16, 9)], |idx| {
+    if let Some(branch_line) = branch_line {
+        lines.push(Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(branch_line, Style::default().fg(theme::cyan())),
+        ]));
+        lines.push(Line::from(""));
+    }
+    if let Some(unmerged_line) = unmerged_line {
+        lines.push(Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                unmerged_line,
+                Style::default()
+                    .fg(theme::red())
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        lines.push(Line::from(""));
+    }
+    let buttons_line = lines.len() as u16;
+    lines.push(Line::from(vec![
+        Span::styled("  ", Style::default()),
+        Span::styled(
+            " y ",
+            Style::default()
+                .bg(theme::red())
+                .fg(theme::bg())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" Confirm     ", Style::default().fg(theme::fg_muted())),
+        Span::styled(
+            " n / Esc ",
+            Style::default()
+                .bg(theme::border_inactive())
+                .fg(theme::fg())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" Cancel", Style::default().fg(theme::fg_muted())),
+    ]));
+    add_buttons_row(modal_area, buttons_line, &[(1, 3), (16, 9)], |idx| {
         Click::Module(click_kind::CONFIRM, if idx == 0 { 1 } else { 0 }, 0)
     });
     frame.render_widget(Paragraph::new(lines).block(block), modal_area);
+}
+
+pub(super) fn render_remove_worktree_and_delete_branch_modal(
+    frame: &mut Frame,
+    area: Rect,
+    branch: &str,
+    path: &str,
+    unmerged: bool,
+) {
+    let clean_branch = super::text::sanitize_line(branch);
+    let clean_path = super::text::sanitize_line(path);
+    let worktree_line = MSG_BRANCH_IN_WORKTREE_LINE.replace(PH_PATH, &clean_path);
+    let warning = MSG_REMOVE_WORKTREE_AND_BRANCH_WARNING.replace(PH_BRANCH, &clean_branch);
+    let unmerged_line =
+        unmerged.then(|| MSG_WORKTREE_BRANCH_UNMERGED.replace(PH_BRANCH, &clean_branch));
+    let mut max_w = text_width(&clean_branch)
+        .max(text_width(&worktree_line))
+        .max(text_width(&warning));
+    if let Some(line) = &unmerged_line {
+        max_w = max_w.max(text_width(line));
+    }
+    let modal_w = (max_w as u16 + MODAL_HORIZONTAL_PADDING).max(WORKTREE_ERROR_MODAL_MIN_WIDTH);
+    let extra = if unmerged_line.is_some() { 2 } else { 0 };
+    let modal_area = theme::centered_rect(area, modal_w, 14 + extra);
+    frame.render_widget(Clear, modal_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme::red()))
+        .style(Style::default().bg(theme::bg_float()))
+        .title(Span::styled(
+            TITLE_REMOVE_WORKTREE_AND_BRANCH,
+            Style::default()
+                .fg(theme::red())
+                .add_modifier(Modifier::BOLD),
+        ));
+    let mut lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                clean_branch,
+                Style::default()
+                    .fg(theme::fg())
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(worktree_line, Style::default().fg(theme::yellow())),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(warning, Style::default().fg(theme::yellow())),
+        ]),
+        Line::from(""),
+    ];
+    if let Some(unmerged_line) = unmerged_line {
+        lines.push(Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                unmerged_line,
+                Style::default()
+                    .fg(theme::red())
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        lines.push(Line::from(""));
+    }
+    let buttons_line = lines.len() as u16;
+    lines.push(Line::from(vec![
+        Span::styled("  ", Style::default()),
+        Span::styled(
+            " y ",
+            Style::default()
+                .bg(theme::red())
+                .fg(theme::bg())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            LABEL_REMOVE_AND_DELETE_CONFIRM,
+            Style::default().fg(theme::fg_muted()),
+        ),
+        Span::styled(
+            " n / Esc ",
+            Style::default()
+                .bg(theme::border_inactive())
+                .fg(theme::fg())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" Cancel", Style::default().fg(theme::fg_muted())),
+    ]));
+    add_buttons_row(modal_area, buttons_line, &[(1, 3), (24, 9)], |idx| {
+        Click::Module(click_kind::CONFIRM, if idx == 0 { 1 } else { 0 }, 0)
+    });
+    frame.render_widget(Paragraph::new(lines).block(block), modal_area);
+}
+
+pub(super) fn render_worktree_error_modal(frame: &mut Frame, area: Rect, path: &str, reason: &str) {
+    render_reason_modal(frame, area, TITLE_WORKTREE_REMOVE_BLOCKED, path, reason);
+}
+
+pub(super) fn render_branch_error_modal(frame: &mut Frame, area: Rect, branch: &str, reason: &str) {
+    render_reason_modal(frame, area, TITLE_BRANCH_DELETE_BLOCKED, branch, reason);
+}
+
+pub(super) fn render_auth_error_modal(frame: &mut Frame, area: Rect, subject: &str, reason: &str) {
+    render_reason_modal(frame, area, TITLE_GIT_AUTH_FAILED, subject, reason);
+}
+
+fn render_reason_modal(frame: &mut Frame, area: Rect, title: &str, subject: &str, reason: &str) {
+    let clean_subject = super::text::sanitize_line(subject);
+    let clean_reason = super::text::sanitize_line(reason);
+    let reason_width = clean_reason
+        .lines()
+        .map(text_width)
+        .max()
+        .unwrap_or_default();
+    let modal_w = (text_width(&clean_subject).max(reason_width) as u16 + MODAL_HORIZONTAL_PADDING)
+        .max(WORKTREE_ERROR_MODAL_MIN_WIDTH);
+    let modal_area = theme::centered_rect(area, modal_w, WORKTREE_ERROR_MODAL_HEIGHT);
+    frame.render_widget(Clear, modal_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme::red()))
+        .style(Style::default().bg(theme::bg_float()))
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(theme::red())
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(modal_area);
+    frame.render_widget(block, modal_area);
+
+    let content_height = inner.height.saturating_sub(WORKTREE_ERROR_FOOTER_HEIGHT);
+    let content_area = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: content_height,
+    };
+    let lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                clean_subject,
+                Style::default()
+                    .fg(theme::fg())
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(clean_reason, Style::default().fg(theme::yellow())),
+        ]),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        content_area,
+    );
+
+    let hint_area = Rect {
+        x: inner.x,
+        y: inner.y + content_height,
+        width: inner.width,
+        height: 1,
+    };
+    let hint = Line::from(vec![
+        Span::styled(
+            HINT_WORKTREE_REMOVE_CLOSE,
+            Style::default()
+                .bg(theme::border_inactive())
+                .fg(theme::fg())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            LABEL_WORKTREE_REMOVE_CLOSE,
+            Style::default().fg(theme::fg_muted()),
+        ),
+        Span::styled(
+            HINT_WORKTREE_REMOVE_COPY,
+            Style::default().fg(theme::fg_muted()),
+        ),
+    ]);
+    click::add(hint_area, Click::Module(click_kind::CONFIRM, 0, 0));
+    frame.render_widget(Paragraph::new(hint), hint_area);
 }
 
 pub(super) fn render_prompt_modal(
@@ -943,6 +1198,61 @@ pub(super) fn render_reset_menu_modal(frame: &mut Frame, area: Rect, hash: &str)
         Line::from(""),
         Line::from(Span::styled(
             RESET_MENU_HINT,
+            Style::default().fg(theme::fg_muted()),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines).block(block), modal_area);
+}
+
+pub(super) fn render_new_choice_modal(frame: &mut Frame, area: Rect) {
+    let modal_area = theme::centered_rect(area, 66, 10);
+    frame.render_widget(Clear, modal_area);
+    click::add(modal_area, Click::ModalOverlay);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme::cyan()))
+        .style(Style::default().bg(theme::bg_float()))
+        .title(Span::styled(
+            TITLE_NEW_CHOICE,
+            Style::default()
+                .fg(theme::cyan())
+                .add_modifier(Modifier::BOLD),
+        ));
+    let option = |key: &str, label: &str, desc: &str| -> Line<'static> {
+        Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled(
+                format!(" {key} "),
+                Style::default()
+                    .bg(theme::cyan())
+                    .fg(theme::bg())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {label:<14}"),
+                Style::default()
+                    .fg(theme::fg())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(desc.to_string(), Style::default().fg(theme::fg_muted())),
+        ])
+    };
+    let lines = vec![
+        Line::from(""),
+        option(
+            NEW_CHOICE_BRANCH_KEY,
+            LABEL_NEW_CHOICE_BRANCH,
+            DESC_NEW_CHOICE_BRANCH,
+        ),
+        option(
+            NEW_CHOICE_WORKTREE_KEY,
+            LABEL_NEW_CHOICE_WORKTREE,
+            DESC_NEW_CHOICE_WORKTREE,
+        ),
+        Line::from(""),
+        Line::from(Span::styled(
+            NEW_CHOICE_HINT,
             Style::default().fg(theme::fg_muted()),
         )),
     ];

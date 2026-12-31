@@ -1,6 +1,7 @@
 mod action;
 mod app;
 mod cli;
+mod cli_trace;
 mod click;
 mod config;
 mod editor;
@@ -59,9 +60,10 @@ async fn main() -> Result<()> {
     tui.enter()?;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
+    crate::cli_trace::init(&tx);
     let mut app = App::new(&tx);
     if let Some(tab) = cli_tab {
-        app.active_tab = tab;
+        app.update(&Action::SwitchTab(tab), &tx);
     }
     update::spawn_startup_check(tx.clone());
 

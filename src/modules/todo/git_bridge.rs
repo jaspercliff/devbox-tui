@@ -17,6 +17,7 @@ pub fn repo_collection_name() -> Option<String> {
 /// HEAD is detached).
 pub fn current_branch() -> Option<String> {
     let root = client::active_repo_root()?;
+    crate::cli_trace::report(GIT_COMMAND, &GIT_CURRENT_BRANCH_ARGS);
     let output = std::process::Command::new(GIT_COMMAND)
         .current_dir(root)
         .args(GIT_CURRENT_BRANCH_ARGS)

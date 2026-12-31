@@ -3,6 +3,9 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 use chrono::{DateTime, Utc};
+use tokio::sync::mpsc;
+
+use crate::action::Action;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffKind {
@@ -315,6 +318,24 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     } else {
         Err(format!("Clipboard command exited with {status}"))
     }
+}
+
+pub const MSG_ERROR_COPIED: &str = "已复制报错信息到剪贴板";
+pub const MSG_ERROR_COPY_FAILED_PREFIX: &str = "复制报错信息失败：";
+
+/// Copy an error message to the clipboard and report the outcome via `Action::Notify`.
+pub fn copy_error_to_clipboard(text: &str, tx: &mpsc::UnboundedSender<Action>) {
+    let notify = match copy_to_clipboard(text) {
+        Ok(()) => Action::Notify {
+            message: MSG_ERROR_COPIED.to_string(),
+            is_error: false,
+        },
+        Err(err) => Action::Notify {
+            message: format!("{MSG_ERROR_COPY_FAILED_PREFIX}{err}"),
+            is_error: true,
+        },
+    };
+    let _ = tx.send(notify);
 }
 
 pub fn extract_json_path(json_text: &str, path: &str) -> Result<String, String> {

@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 const ENV_HTTP_WORK_DIR: &str = "XDECK_HTTP_WORK_DIR";
 const ENV_HTTP_WORKSPACES: &str = "XDECK_HTTP_WORKSPACES";
 const ENV_CODE_REPO: &str = "XDECK_CODE_REPO";
+const ENV_SSH_HOSTS: &str = "XDECK_SSH_HOSTS";
 const WORKSPACES_SEPARATOR: char = ',';
 const MAX_HTTP_WORKSPACES: usize = 20;
 const MAX_HTTP_WORKSPACE_PATH_CHARS: usize = 512;
@@ -36,8 +37,9 @@ const DEFAULT_TELESCOPE_KEY: &str = "Ctrl+P";
 const DEFAULT_COMMAND_KEY: &str = ":";
 const DEFAULT_HELP_KEY: &str = "?";
 const DEFAULT_QUIT_KEY: &str = "q";
-const DEFAULT_TAB_KEYS: [&str; 5] = ["1", "2", "3", "4", "5"];
-const DEFAULT_TABS_HINT: &str = "1-5:buf";
+const DEFAULT_TAB_KEYS: [&str; 7] = ["1", "2", "3", "4", "5", "6", "7"];
+const DEFAULT_TABS_HINT: &str = "1-7:buf";
+const SSH_HOSTS_SEPARATOR: char = ',';
 const HINT_SUFFIX_BUF: &str = ":buf";
 const HINT_JOINER: &str = "/";
 
@@ -370,9 +372,8 @@ pub struct Config {
     pub theme: Theme,
     /// Main event loop tick in milliseconds.
     pub tick_ms: u64,
-    /// Completed todos older than this many days are archived automatically.
-    pub auto_archive_days: i64,
-    /// How often (seconds) to check for todos eligible for auto-archive.
+    /// How often (seconds) to check whether the weekly auto-archive (Monday
+    /// 00:00 local time) is due.
     pub auto_archive_check_secs: u64,
     /// How often (seconds) to check for due todo reminders.
     pub reminder_check_secs: u64,
@@ -407,6 +408,8 @@ pub struct Config {
     /// Value substituted for `{model}` in `ai_command`. `None` omits the
     /// standalone `{model}` token (and its preceding flag).
     pub ai_model: Option<String>,
+    /// Extra SSH host aliases shown in the Ssh module alongside `~/.ssh/config`.
+    pub ssh_hosts: Vec<String>,
 }
 
 impl Default for Config {
@@ -414,7 +417,6 @@ impl Default for Config {
         Self {
             theme: Theme::Dark,
             tick_ms: 250,
-            auto_archive_days: 7,
             auto_archive_check_secs: 60,
             reminder_check_secs: 1,
             session_save_secs: 5,
@@ -427,6 +429,7 @@ impl Default for Config {
             git_branch_prefixes: default_branch_prefixes(),
             ai_command: crate::modules::ai::constants::default_ai_command(),
             ai_model: None,
+            ssh_hosts: Vec::new(),
         }
     }
 }
@@ -460,9 +463,6 @@ impl Config {
         }
         if let Some(v) = env_u64("XDECK_TICK_MS") {
             self.tick_ms = v;
-        }
-        if let Some(v) = env_i64("XDECK_AUTO_ARCHIVE_DAYS") {
-            self.auto_archive_days = v;
         }
         if let Some(v) = env_u64("XDECK_AUTO_ARCHIVE_CHECK_SECS") {
             self.auto_archive_check_secs = v;
@@ -541,11 +541,18 @@ impl Config {
         {
             self.ai_command = tokens;
         }
+        if let Ok(value) = std::env::var(ENV_SSH_HOSTS) {
+            self.ssh_hosts = sanitize_ssh_hosts(
+                value
+                    .split(SSH_HOSTS_SEPARATOR)
+                    .map(str::to_string)
+                    .collect(),
+            );
+        }
     }
 
     fn clamp(&mut self) {
         self.tick_ms = self.tick_ms.clamp(50, 60_000);
-        self.auto_archive_days = self.auto_archive_days.clamp(0, 3650);
         self.auto_archive_check_secs = self.auto_archive_check_secs.clamp(1, 86_400);
         self.reminder_check_secs = self.reminder_check_secs.clamp(1, 3600);
         self.session_save_secs = self.session_save_secs.clamp(1, 3600);
@@ -555,7 +562,23 @@ impl Config {
         self.ai_model = self.ai_model.take().and_then(|m| sanitize_ai_model(&m));
         self.ai_command = sanitize_ai_command(std::mem::take(&mut self.ai_command));
         self.http_workspaces = sanitize_http_workspaces(std::mem::take(&mut self.http_workspaces));
+        self.ssh_hosts = sanitize_ssh_hosts(std::mem::take(&mut self.ssh_hosts));
     }
+}
+
+fn sanitize_ssh_hosts(values: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in values {
+        let alias = raw.trim();
+        if !crate::modules::ssh::client::is_valid_alias(alias) || out.iter().any(|a| a == alias) {
+            continue;
+        }
+        out.push(alias.to_string());
+        if out.len() >= crate::modules::ssh::constants::MAX_HOSTS {
+            break;
+        }
+    }
+    out
 }
 
 /// Keep favorite workspace paths trimmed, deduplicated and bounded.
@@ -683,10 +706,6 @@ fn env_u64(key: &str) -> Option<u64> {
     std::env::var(key).ok().and_then(|v| v.trim().parse().ok())
 }
 
-fn env_i64(key: &str) -> Option<i64> {
-    std::env::var(key).ok().and_then(|v| v.trim().parse().ok())
-}
-
 fn env_key(key: &str) -> Option<KeyCombo> {
     std::env::var(key).ok().and_then(|v| KeyCombo::parse(&v))
 }
@@ -734,13 +753,16 @@ mod tests {
         let default = Config::default();
         assert_eq!(default.theme, Theme::Dark);
         assert_eq!(default.tick_ms, 250);
-        assert_eq!(default.auto_archive_days, 7);
+        assert_eq!(default.auto_archive_check_secs, 60);
         assert_eq!(default.reminder_check_secs, 1);
 
         assert!(default.check_updates);
         assert_eq!(default.update_check_interval_hours, 24);
         assert_eq!(default.keymap.telescope.label(), "Ctrl+P");
-        assert_eq!(default.keymap.tab_labels(), vec!["1", "2", "3", "4", "5"]);
+        assert_eq!(
+            default.keymap.tab_labels(),
+            vec!["1", "2", "3", "4", "5", "6", "7"]
+        );
         assert_eq!(default.ai_model, None);
         assert_eq!(
             default.ai_command,
@@ -748,12 +770,12 @@ mod tests {
         );
 
         let cfg = Config::from_json(
-            r#"{"theme":"light","tick_ms":100,"auto_archive_days":14,"session_save_secs":10,"http_work_dir":"/tmp/my-http","check_updates":false,"update_check_interval_hours":6}"#,
+            r#"{"theme":"light","tick_ms":100,"auto_archive_check_secs":30,"session_save_secs":10,"http_work_dir":"/tmp/my-http","check_updates":false,"update_check_interval_hours":6}"#,
         )
         .unwrap();
         assert_eq!(cfg.theme, Theme::Light);
         assert_eq!(cfg.tick_ms, 100);
-        assert_eq!(cfg.auto_archive_days, 14);
+        assert_eq!(cfg.auto_archive_check_secs, 30);
         assert_eq!(cfg.session_save_secs, 10);
         assert_eq!(cfg.reminder_check_secs, 1);
         assert_eq!(cfg.http_work_dir.as_deref(), Some("/tmp/my-http"));
@@ -765,7 +787,7 @@ mod tests {
     fn test_forward_compatible_and_clamped() {
         let cfg = Config::from_json(r#"{"unknown_key":true,"tick_ms":0}"#).unwrap();
         assert_eq!(cfg.tick_ms, 50);
-        assert_eq!(cfg.auto_archive_days, 7);
+        assert_eq!(cfg.auto_archive_check_secs, 60);
     }
 
     #[test]
@@ -927,13 +949,22 @@ mod tests {
     }
 
     #[test]
+    fn test_ssh_hosts_sanitized() {
+        let cfg = Config::from_json(
+            r#"{"ssh_hosts":[" dev ","alice@prod","dev","-oProxyCommand=id",""]}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.ssh_hosts, vec!["dev", "alice@prod"]);
+    }
+
+    #[test]
     fn test_keymap_invalid_override_falls_back_per_field() {
         let cfg = Config::from_json(
             r#"{"keymap":{"telescope":"NotAKey","tabs":["F2","bad","F4","F5","F6","F7"]}}"#,
         )
         .unwrap();
         assert_eq!(cfg.keymap.telescope.label(), "Ctrl+P");
-        assert_eq!(cfg.keymap.tab_labels(), vec!["F2", "F4", "F5", "F6"]);
+        assert_eq!(cfg.keymap.tab_labels(), vec!["F2", "F4", "F5", "F6", "F7"]);
         assert_eq!(KeymapConfig::default().quit.label(), "q");
     }
 }

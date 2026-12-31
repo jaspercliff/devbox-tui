@@ -12,12 +12,16 @@ const CMD_TODO: &str = "todo";
 const CMD_DOCKER: &str = "docker";
 const CMD_HTTP: &str = "http";
 const CMD_GIT: &str = "git";
+const CMD_GITHUB: &str = "github";
 const CMD_UTILS: &str = "utils";
+const CMD_SSH: &str = "ssh";
 const TAB_TODO: usize = 0;
 const TAB_DOCKER: usize = 1;
 const TAB_HTTP: usize = 2;
 const TAB_GIT: usize = 3;
-const TAB_UTILS: usize = 4;
+const TAB_GITHUB: usize = 4;
+const TAB_UTILS: usize = 5;
+const TAB_SSH: usize = 6;
 
 // --- commands ---
 const CMD_UPDATE: &str = "update";
@@ -48,14 +52,14 @@ const HELP_TEMPLATE: &str = "\
 {name} {version} — All-in-one Neovim-style developer TUI
 
 Usage:
-  {name} [todo|docker|http|git|utils]
+  {name} [todo|docker|http|git|github|utils|ssh]
   {name} update [--check] [--force]
   {name} api sync [options]
   {name} -h | --help
   {name} -V | --version
 
 Commands:
-  todo|docker|http|git|utils  Open the TUI on a tab (default: restore last session)
+  todo|docker|http|git|github|utils|ssh  Open the TUI on a tab (default: restore last session)
   update                      Install the latest release (--check: check only, --force: reinstall)
   api sync                    Generate OpenCollection requests from OpenAPI
 
@@ -157,7 +161,9 @@ fn tab_for(arg: &str) -> Option<usize> {
         CMD_DOCKER => Some(TAB_DOCKER),
         CMD_HTTP => Some(TAB_HTTP),
         CMD_GIT => Some(TAB_GIT),
+        CMD_GITHUB => Some(TAB_GITHUB),
         CMD_UTILS => Some(TAB_UTILS),
+        CMD_SSH => Some(TAB_SSH),
         _ => None,
     }
 }
@@ -182,7 +188,9 @@ mod tests {
             (CMD_DOCKER, TAB_DOCKER),
             (CMD_HTTP, TAB_HTTP),
             (CMD_GIT, TAB_GIT),
+            (CMD_GITHUB, TAB_GITHUB),
             (CMD_UTILS, TAB_UTILS),
+            (CMD_SSH, TAB_SSH),
         ] {
             assert_eq!(
                 parse(&args(&[name])).unwrap(),
@@ -260,7 +268,7 @@ mod tests {
         for expected in [
             NAME,
             "1.2.3",
-            "todo|docker|http|git|utils",
+            "todo|docker|http|git|github|utils|ssh",
             "update [--check] [--force]",
             "api sync",
             "--version",

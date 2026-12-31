@@ -62,6 +62,20 @@ fn render_sidebar(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
     let selected = module.sidebar_selected.min(entries.len().saturating_sub(1));
     let focused = module.focus == TodoFocus::Sidebar;
     let inner = area.width.saturating_sub(2) as usize;
+    module.sidebar_hit_rows.clear();
+    // Collection drag feedback: dim the dragged row and mark the hovered sibling.
+    let drag = module.collection_drag.clone();
+    let drag_from = drag
+        .as_ref()
+        .and_then(|d| entries.iter().position(|e| e == &d.entry));
+    let drag_target = drag.as_ref().and_then(|d| {
+        let from = entries.iter().position(|e| e == &d.entry)?;
+        (d.target != from
+            && entries
+                .get(d.target)
+                .is_some_and(|e| TodoModule::same_collection_group(&d.entry, e)))
+        .then_some(d.target)
+    });
 
     let separator = || {
         ListItem::new(Line::from(Span::styled(
@@ -89,7 +103,11 @@ fn render_sidebar(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
             row_entries.push(None);
         }
         let first_repo = matches!(entry, SidebarEntry::RepoCollection(_))
-            && (idx == 0 || !matches!(entries.get(idx - 1), Some(SidebarEntry::RepoCollection(_))));
+            && (idx == 0
+                || !matches!(
+                    entries.get(idx - 1),
+                    Some(SidebarEntry::RepoCollection(_) | SidebarEntry::RepoSubCollection { .. })
+                ));
         if first_repo {
             rows.push(separator());
             row_entries.push(None);
@@ -97,7 +115,14 @@ fn render_sidebar(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
             row_entries.push(None);
         }
         let is_current = idx == selected;
-        let marker = if is_current {
+        let marker = if drag_target == Some(idx) {
+            Span::styled(
+                SIDEBAR_DROP_MARKER,
+                Style::default()
+                    .fg(theme::orange())
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else if is_current {
             Span::styled(
                 "▌",
                 Style::default()
@@ -127,6 +152,12 @@ fn render_sidebar(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
                 module.collection_count(name),
                 collection_theme_color(module, name, theme::green()),
             ),
+            SidebarEntry::RepoSubCollection { name, .. } => (
+                collection_theme_icon(module, name, DEFAULT_COLLECTION_ICON),
+                name.clone(),
+                module.collection_count(name),
+                collection_theme_color(module, name, theme::magenta()),
+            ),
             SidebarEntry::Archive => (
                 "⇩".to_string(),
                 SIDEBAR_ARCHIVE_LABEL.to_string(),
@@ -134,17 +165,46 @@ fn render_sidebar(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
                 theme::cyan(),
             ),
         };
+        let indent = if matches!(entry, SidebarEntry::RepoSubCollection { .. }) {
+            SIDEBAR_SUB_INDENT
+        } else {
+            ""
+        };
+        let disclosure = match entry {
+            SidebarEntry::RepoCollection(name) if module.repo_has_sub_collections(name) => {
+                Some(if module.repo_is_collapsed(name) {
+                    SIDEBAR_REPO_COLLAPSED_ICON
+                } else {
+                    SIDEBAR_REPO_EXPANDED_ICON
+                })
+            }
+            _ => None,
+        };
+        let indent_width = display_width(indent);
+        let disclosure_width = disclosure.map_or(0, display_width);
         let name_width = inner.saturating_sub(1 + 4);
         let mut label_style = Style::default().fg(color);
         if is_current {
             label_style = label_style.add_modifier(Modifier::BOLD);
         }
-        let mut spans = vec![marker, Span::styled(format!("{icon} "), label_style)];
+        if drag_from == Some(idx) {
+            label_style = label_style.add_modifier(Modifier::DIM);
+        }
+        let icon_text = format!("{icon} ");
+        let label_width = name_width.saturating_sub(indent_width + 2 + disclosure_width);
+        let mut spans = vec![marker];
+        if !indent.is_empty() {
+            spans.push(Span::styled(indent.to_string(), label_style));
+        }
+        spans.push(Span::styled(icon_text.clone(), label_style));
         spans.push(Span::styled(
-            truncate_width(&label, name_width.saturating_sub(2)),
+            truncate_width(&label, label_width),
             label_style,
         ));
-        let used = 1 + display_width(&format!("{icon} ")) + name_width.saturating_sub(2);
+        if let Some(arrow) = disclosure {
+            spans.push(Span::styled(arrow.to_string(), label_style));
+        }
+        let used = 1 + indent_width + display_width(&icon_text) + label_width + disclosure_width;
         if used < name_width {
             spans.push(Span::styled(" ".repeat(name_width - used), label_style));
         }
@@ -157,31 +217,6 @@ fn render_sidebar(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
         }
         rows.push(ListItem::new(Line::from(spans)));
         row_entries.push(Some(idx));
-    }
-
-    // Clicking the sidebar chrome focuses it; rows below get precise hit regions.
-    click::add(
-        area,
-        Click::Module(SIDEBAR, selected.min(u16::MAX as usize) as u16, 0),
-    );
-    let inner_top = area.y.saturating_add(1);
-    for (row, entry_idx) in row_entries.iter().enumerate() {
-        let Some(idx) = entry_idx else {
-            continue;
-        };
-        let y = inner_top.saturating_add(row as u16);
-        if y >= area.y.saturating_add(area.height) {
-            break;
-        }
-        click::add(
-            Rect {
-                x: area.x,
-                y,
-                width: area.width,
-                height: 1,
-            },
-            Click::Module(SIDEBAR, (*idx).min(u16::MAX as usize) as u16, 0),
-        );
     }
 
     let highlight = selected_row_style(focused);
@@ -212,6 +247,36 @@ fn render_sidebar(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
 
     module.sidebar_state.select(Some(selected_row));
     frame.render_stateful_widget(list, area, &mut module.sidebar_state);
+
+    // Clicking the sidebar chrome focuses it; rows below get precise hit regions.
+    // Registered after rendering so the list scroll offset is up to date.
+    click::add(
+        area,
+        Click::Module(SIDEBAR, selected.min(u16::MAX as usize) as u16, 0),
+    );
+    let inner_top = area.y.saturating_add(1);
+    let inner_bottom = area.y.saturating_add(area.height).saturating_sub(1);
+    let offset = module.sidebar_state.offset();
+    module.sidebar_hit_rows.clear();
+    for (row, entry_idx) in row_entries.iter().enumerate().skip(offset) {
+        let Some(idx) = entry_idx else {
+            continue;
+        };
+        let y = inner_top.saturating_add((row - offset) as u16);
+        if y >= inner_bottom {
+            break;
+        }
+        module.sidebar_hit_rows.push((y, *idx));
+        click::add(
+            Rect {
+                x: area.x,
+                y,
+                width: area.width,
+                height: 1,
+            },
+            Click::Module(SIDEBAR, (*idx).min(u16::MAX as usize) as u16, 0),
+        );
+    }
 }
 
 pub(super) fn item_line(
@@ -288,7 +353,7 @@ fn panel_title(module: &TodoModule) -> (Color, Vec<Span<'static>>) {
                 ),
             ],
         ),
-        SidebarEntry::Collection(name) => {
+        SidebarEntry::Collection(name) | SidebarEntry::RepoSubCollection { name, .. } => {
             let color = collection_theme_color(module, name, theme::magenta());
             let icon = collection_theme_icon(module, name, DEFAULT_COLLECTION_ICON);
             (
@@ -330,9 +395,8 @@ fn panel_title(module: &TodoModule) -> (Color, Vec<Span<'static>>) {
                 ],
             )
         }
-        SidebarEntry::Archive => (
-            theme::cyan(),
-            vec![
+        SidebarEntry::Archive => {
+            let mut archive_spans = vec![
                 Span::styled(
                     " ⇩ ",
                     Style::default()
@@ -349,8 +413,26 @@ fn panel_title(module: &TodoModule) -> (Color, Vec<Span<'static>>) {
                     format!("· {count} "),
                     Style::default().fg(theme::fg_muted()),
                 ),
-            ],
-        ),
+            ];
+            if module.archive_time_filter != super::super::ArchiveTimeFilter::All {
+                archive_spans.push(Span::styled(
+                    format!("[{}] ", module.archive_time_filter.label()),
+                    Style::default()
+                        .fg(theme::yellow())
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            if let Some(col_filter) = &module.archive_collection_filter {
+                let col_label = col_filter.as_deref().unwrap_or("未分类");
+                archive_spans.push(Span::styled(
+                    format!("[@{col_label}] "),
+                    Style::default()
+                        .fg(theme::magenta())
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            (theme::cyan(), archive_spans)
+        }
     };
     if !module.filter.is_empty() {
         let label = format!(" ⌕ /{} ", truncate_chars(&module.filter, 16));
@@ -727,14 +809,18 @@ fn render_list(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
     let inner = theme::rounded_block().inner(area);
     let inner_width = inner.width as usize;
 
-    let list_items: Vec<ListItem> = if items.is_empty() && !module.filter.is_empty() {
+    let list_items: Vec<ListItem> = if items.is_empty() && module.has_active_filter() {
+        let active_q = if !module.filter.is_empty() {
+            module.filter.clone()
+        } else if let Some(tag) = &module.tag_filter {
+            format!("#{tag}")
+        } else {
+            "筛选条件".to_string()
+        };
         vec![ListItem::new(vec![
             Line::from(""),
             Line::from(Span::styled(
-                format!(
-                    "{UI_NO_FILTER_MATCH_PREFIX}{}{UI_NO_FILTER_MATCH_SUFFIX}",
-                    module.filter
-                ),
+                format!("{UI_NO_FILTER_MATCH_PREFIX}{active_q}{UI_NO_FILTER_MATCH_SUFFIX}"),
                 Style::default()
                     .fg(theme::fg_muted())
                     .add_modifier(Modifier::ITALIC),
@@ -750,7 +836,7 @@ fn render_list(module: &mut TodoModule, frame: &mut Frame, area: Rect) {
                 UI_EMPTY_ALL_TITLE.to_string(),
                 UI_EMPTY_ALL_HINT.to_string(),
             ),
-            SidebarEntry::Collection(name) => (
+            SidebarEntry::Collection(name) | SidebarEntry::RepoSubCollection { name, .. } => (
                 UI_EMPTY_COLLECTION_TITLE.to_string(),
                 format!("{UI_EMPTY_COLLECTION_HINT_PREFIX}{name}{UI_EMPTY_COLLECTION_HINT_SUFFIX}"),
             ),

@@ -22,10 +22,8 @@ pub fn state_dir() -> Option<PathBuf> {
 fn state_dir_in(home: &Path) -> PathBuf {
     let dir = home.join(STATE_DIR_NAME);
     let legacy = home.join(LEGACY_STATE_DIR_NAME);
-    if !dir.exists() && legacy.is_dir() {
-        if fs::rename(&legacy, &dir).is_err() {
-            copy_dir_missing(&legacy, &dir);
-        }
+    if !dir.exists() && legacy.is_dir() && fs::rename(&legacy, &dir).is_err() {
+        copy_dir_missing(&legacy, &dir);
     }
     dir
 }
@@ -44,6 +42,23 @@ fn copy_dir_missing(src: &Path, dst: &Path) {
             let _ = fs::copy(&from, &to);
         }
     }
+}
+
+/// Write `bytes` to `path` atomically: write a sibling temp file first, then rename it
+/// over the destination so a crash mid-write never truncates the existing file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
+    fs::write(&tmp, bytes)?;
+    if fs::rename(&tmp, path).is_err() {
+        // Some platforms refuse to rename over an existing file; retry after removing it.
+        let _ = fs::remove_file(path);
+        fs::rename(&tmp, path)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -97,21 +112,4 @@ mod state_dir_tests {
         assert!(home.join(LEGACY_STATE_DIR_NAME).exists());
         let _ = fs::remove_dir_all(&home);
     }
-}
-
-/// Write `bytes` to `path` atomically: write a sibling temp file first, then rename it
-/// over the destination so a crash mid-write never truncates the existing file.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
-    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
-    fs::write(&tmp, bytes)?;
-    if fs::rename(&tmp, path).is_err() {
-        // Some platforms refuse to rename over an existing file; retry after removing it.
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp, path)?;
-    }
-    Ok(())
 }

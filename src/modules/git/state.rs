@@ -6,10 +6,11 @@ use crate::{
     modules::git::{
         blame::BlameLine,
         client::{
-            CommitDetail, CommitFileItem, CommitMeta, DiffOptions, GitBranchItem, GitCommitItem,
-            GitSnapshot, GitStashItem, GitStatusItem, LogScope, RepoStatus, load_commit_history,
-            load_commit_show, load_commit_template, load_conflict_sides, load_file_diff, load_log,
-            load_repo_statuses, load_snapshot, load_stash_files, stash_show,
+            BranchKind, CommitDetail, CommitFileItem, CommitMeta, DiffOptions, GitBranchItem,
+            GitCommitItem, GitRemoteItem, GitSnapshot, GitStashItem, GitStatusItem, LogRefSide,
+            LogScope, RepoStatus, load_commit_history, load_commit_show, load_commit_template,
+            load_conflict_sides, load_file_diff, load_log, load_repo_statuses, load_snapshot,
+            load_stash_files, remote_for_branch, remote_protocol_label, stash_show,
         },
         compare::{
             BranchRow, CompareRow, CompareRowKind, ConflictSides, FileRow, build_branch_rows,
@@ -152,7 +153,7 @@ pub(crate) mod click_kind {
     pub const PANE_EXTRA: u16 = 3;
     pub const CONFIRM: u16 = 4; // a = 1 confirm, 0 cancel
     pub const INPUT: u16 = 5; // a = 1 submit (Enter), 0 cancel (Esc)
-    pub const CONFLICT: u16 = 6; // a = 0 ours, 1 theirs, 2 mark, 3 abort, 4 cancel, 5 continue
+    pub const CONFLICT: u16 = 6; // a = 0 ours, 1 theirs, 2 mark, 3 abort, 4 cancel, 5 continue, 6 both
     pub const REBASE_ACTION: u16 = 7; // a = index into REBASE_ACTION_ORDER
     pub const REBASE_MOVE: u16 = 8; // a = 0 up, 1 down
     pub const REBASE_SUBMIT: u16 = 9; // a = 1 submit, 0 cancel
@@ -213,6 +214,8 @@ pub enum GitInputMode {
     NewBranchPrompt {
         buffer: String,
     },
+    /// Chooser opened by `n` in the Branches view: new branch or new worktree.
+    NewChoiceMenu,
     ConfirmDiscard {
         path: String,
         untracked: bool,
@@ -240,6 +243,33 @@ pub enum GitInputMode {
     },
     ConfirmRemoveWorktree {
         path: String,
+        /// Local branch checked out in that worktree, when attached.
+        branch: Option<String>,
+        /// That branch has commits not merged into the current HEAD.
+        unmerged: bool,
+    },
+    /// Branches view: the branch is checked out in another worktree, so
+    /// deleting it requires removing that worktree first.
+    ConfirmRemoveWorktreeAndDeleteBranch {
+        path: String,
+        branch: String,
+        /// That branch has commits not merged into the current HEAD.
+        unmerged: bool,
+    },
+    /// Centered reason popup when a worktree cannot be removed.
+    WorktreeError {
+        path: String,
+        reason: String,
+    },
+    /// Centered reason popup when a local branch cannot be deleted.
+    BranchError {
+        branch: String,
+        reason: String,
+    },
+    /// Centered popup when git needs credentials and cannot prompt in the TUI.
+    AuthError {
+        subject: String,
+        reason: String,
     },
     /// `/` live filter for the Branches or Log list.
     FilterPrompt {
@@ -333,6 +363,7 @@ pub struct GitModule {
     pub file_state: ListState,
 
     pub branches: Vec<GitBranchItem>,
+    pub remotes: Vec<GitRemoteItem>,
     pub branch_state: ListState,
 
     pub commits: Vec<GitCommitItem>,
@@ -353,6 +384,10 @@ pub struct GitModule {
     pub commit_loading: bool,
     /// Rendered geometry of the Log detail changed-files list (wheel routing).
     pub commit_files_area: Rect,
+    /// Horizontal column offset of the Log detail changed-files list.
+    pub commit_files_hscroll: u16,
+    /// Widest changed-file row, refreshed on render to clamp horizontal scroll.
+    pub commit_files_max_width: u16,
 
     /// Inline commit message draft edited in the Files view commit box.
     pub commit_message: String,
@@ -422,6 +457,8 @@ pub struct GitModule {
 
     /// Active Log scope (all / current branch / user / ref / reflog / file).
     pub log_scope: LogScope,
+    /// Refs listed when `log_scope` is `All`: local branches or remote ones.
+    pub log_ref_side: LogRefSide,
     /// Commit message search (`git log --grep`).
     pub log_filter: String,
     /// Current commit page size; grows when scrolling to the bottom.
@@ -455,9 +492,24 @@ pub struct GitModule {
 
     /// Selected conflict hunk inside `conflict_sides.result`.
     pub conflict_hunk: usize,
+    /// Set when an operation stopped on conflicts; the next snapshot opens the
+    /// first conflicted file in the three-pane merge view.
+    pub(crate) pending_conflict_merge: bool,
 
     /// Status (branch / ahead-behind / dirty) of every registered repository.
     pub repo_statuses: Vec<RepoStatus>,
+
+    /// Remote sync operation running in the background (header spinner).
+    pub remote_busy: Option<GitRemoteOp>,
+    /// Current frame of the header spinner, advanced on every UI tick.
+    pub spinner_frame: usize,
+}
+
+/// Background remote operation that shows a spinner beside the branch badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitRemoteOp {
+    Pull,
+    Push,
 }
 
 impl GitModule {
@@ -477,6 +529,7 @@ impl GitModule {
             files: Vec::new(),
             file_state: ListState::default(),
             branches: Vec::new(),
+            remotes: Vec::new(),
             branch_state: ListState::default(),
             commits: Vec::new(),
             commit_state: ListState::default(),
@@ -488,6 +541,8 @@ impl GitModule {
             commit_meta: None,
             commit_loading: false,
             commit_files_area: Rect::ZERO,
+            commit_files_hscroll: 0,
+            commit_files_max_width: 0,
             commit_message: String::new(),
             commit_box_area: Rect::ZERO,
             pending_commit_clear: false,
@@ -526,6 +581,7 @@ impl GitModule {
             branch_rows: Vec::new(),
             branch_filter: String::new(),
             log_scope: LogScope::All,
+            log_ref_side: LogRefSide::Local,
             log_filter: String::new(),
             log_limit: LOG_LIMIT_DEFAULT,
             log_loading: false,
@@ -544,7 +600,10 @@ impl GitModule {
             stash_files_index: None,
             stash_include_untracked: false,
             conflict_hunk: 0,
+            pending_conflict_merge: false,
             repo_statuses: Vec::new(),
+            remote_busy: None,
+            spinner_frame: 0,
         };
         module.refresh(tx);
         module
@@ -588,6 +647,28 @@ impl GitModule {
         }
         self.detail_max_line_width
             .saturating_sub(self.detail_code_width)
+    }
+
+    pub fn max_commit_files_hscroll(&self) -> u16 {
+        if self.commit_files_area.width == 0 {
+            return 0;
+        }
+        self.commit_files_max_width
+            .saturating_sub(self.commit_files_area.width)
+    }
+
+    pub fn scroll_commit_files_horizontal(&mut self, delta: isize) {
+        let max = self.max_commit_files_hscroll() as isize;
+        let next = (self.commit_files_hscroll as isize + delta).clamp(0, max);
+        self.commit_files_hscroll = next as u16;
+    }
+
+    pub fn set_commit_files_geometry(&mut self, area: Rect, max_width: u16) {
+        self.commit_files_area = area;
+        self.commit_files_max_width = max_width;
+        self.commit_files_hscroll = self
+            .commit_files_hscroll
+            .min(self.max_commit_files_hscroll());
     }
 
     pub fn max_detail_vertical_scroll(&self) -> u16 {
@@ -776,7 +857,7 @@ impl GitModule {
             .or_else(|| {
                 self.file_rows.iter().position(|r| match r {
                     FileRow::Dir { path: p, .. } => p == path,
-                    FileRow::File { .. } => false,
+                    FileRow::File { .. } | FileRow::Section { .. } => false,
                 })
             });
         self.file_state.select(row);
@@ -809,6 +890,19 @@ impl GitModule {
             Some(FileRow::Dir { path, .. }) => Some(path.clone()),
             _ => None,
         }
+    }
+
+    /// Whether the currently selected row lives under the Staged changes
+    /// section (directory rows appear once per section).
+    pub(crate) fn selected_row_in_staged_section(&self) -> bool {
+        let Some(row) = self.file_state.selected() else {
+            return false;
+        };
+        let end = row.min(self.file_rows.len().saturating_sub(1));
+        self.file_rows[..=end].iter().rev().find_map(|r| match r {
+            FileRow::Section { label } => Some(*label == LABEL_STAGED_CHANGES),
+            _ => None,
+        }) == Some(true)
     }
 
     /// Pattern for `i` (add to .gitignore): directory rows keep their trailing
@@ -1175,9 +1269,10 @@ impl GitModule {
             }
             GitSubTab::Branches => {
                 if let Some(b) = self.selected_branch() {
-                    let mut info = INFO_BRANCH
-                        .replace(PH_NAME, &b.name)
-                        .replace(PH_CURRENT, &b.is_current.to_string());
+                    let mut info = format!(
+                        "{LABEL_BRANCH_NAME}{}\n{LABEL_BRANCH_CURRENT}{}",
+                        b.name, b.is_current
+                    );
                     if !b.upstream.is_empty() {
                         info.push_str(&format!(
                             "\nUpstream: {} {}{} {}{}",
@@ -1187,6 +1282,21 @@ impl GitModule {
                             info.push_str(&format!(" ({BRANCH_GONE_LABEL})"));
                         }
                     }
+                    if b.kind == BranchKind::Remote
+                        && let Some(remote) = remote_for_branch(&self.remotes, &b.name)
+                    {
+                        info.push_str(&format!(
+                            "\n{LABEL_BRANCH_REMOTE}{}\n{LABEL_BRANCH_URL}{}\n{LABEL_BRANCH_PROTOCOL}{}",
+                            remote.name,
+                            remote.url,
+                            remote_protocol_label(&remote.url)
+                        ));
+                        if let Some(push_url) = &remote.push_url {
+                            info.push_str(&format!("\n{LABEL_BRANCH_PUSH_URL}{push_url}"));
+                        }
+                    }
+                    info.push_str("\n\n");
+                    info.push_str(HINT_BRANCH_CHECKOUT);
                     self.set_detail_text(info);
                 } else if self.branches.is_empty() {
                     self.set_detail_text(String::new());
@@ -1304,6 +1414,7 @@ impl GitModule {
     pub(crate) fn reset_commit_detail(&mut self) {
         self.commit_files.clear();
         self.commit_file_state = ListState::default();
+        self.commit_files_hscroll = 0;
         self.commit_detail_hash = None;
         self.commit_meta = None;
         self.commit_loading = false;
@@ -1330,6 +1441,9 @@ impl GitModule {
         self.commit_meta = (!detail.meta.hash.is_empty()).then_some(detail.meta);
         self.commit_files = detail.files;
         self.commit_file_state = ListState::default();
+        if !same_commit {
+            self.commit_files_hscroll = 0;
+        }
         if self.commit_files.is_empty() {
             self.set_detail_text(String::new());
             return;
@@ -1343,6 +1457,7 @@ impl GitModule {
             self.detail_scroll = 0;
             self.detail_horizontal_scroll = 0;
             self.detail_page = 0;
+            self.commit_files_hscroll = 0;
         }
         self.set_detail_text(patch);
     }
@@ -1415,10 +1530,13 @@ impl GitModule {
         }
     }
 
-    /// Whether the row at `index` can hold the list selection (Branches
-    /// section headers are skipped by j/k navigation).
-    fn row_selectable(&self, index: usize) -> bool {
+    /// Whether the row at `index` can hold the list selection (Files / Branches
+    /// section headers are skipped by j/k and gg/G navigation).
+    pub(crate) fn row_selectable(&self, index: usize) -> bool {
         match self.sub_tab {
+            GitSubTab::Files if !self.file_rows.is_empty() => {
+                self.file_rows.get(index).is_none_or(FileRow::is_selectable)
+            }
             GitSubTab::Branches if !self.branch_rows.is_empty() => {
                 matches!(self.branch_rows.get(index), Some(BranchRow::Item(_)))
             }
@@ -1436,19 +1554,36 @@ impl GitModule {
             return start;
         }
         let dir = delta.signum();
-        let mut idx = start as isize;
-        let steps = delta.abs().min(len as isize) + 1;
-        for _ in 0..steps {
-            let next = (idx + dir).clamp(0, len as isize - 1);
-            if next == idx {
-                return idx as usize;
-            }
-            idx = next;
+        let target = (start as isize + delta).clamp(0, len as isize - 1) as usize;
+        if self.row_selectable(target) {
+            return target;
+        }
+        // The clamped target is a section header: continue past it in the
+        // movement direction, then fall back toward the start (gg / G at a
+        // leading or trailing header).
+        let mut idx = target as isize + dir;
+        while idx >= 0 && idx < len as isize {
             if self.row_selectable(idx as usize) {
                 return idx as usize;
             }
+            idx += dir;
         }
-        idx.clamp(0, len as isize - 1) as usize
+        let mut idx = target as isize - dir;
+        while idx >= 0 && idx < len as isize {
+            if self.row_selectable(idx as usize) {
+                return idx as usize;
+            }
+            if idx == start as isize {
+                break;
+            }
+            idx -= dir;
+        }
+        if self.row_selectable(start) {
+            return start;
+        }
+        (0..len)
+            .find(|&index| self.row_selectable(index))
+            .unwrap_or(start)
     }
 
     pub(crate) fn move_selection(&mut self, delta: isize, tx: &mpsc::UnboundedSender<Action>) {
@@ -1495,10 +1630,11 @@ impl GitModule {
         let seq = self.log_request_seq;
         let limit = self.log_limit;
         let scope = self.log_scope.clone();
+        let side = self.log_ref_side;
         let grep = self.log_filter.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            let result = load_log(limit, &scope, &grep).await;
+            let result = load_log(limit, &scope, side, &grep).await;
             let _ = tx.send(Action::Git(GitAction::LogLoaded { seq, result }));
         });
     }
@@ -1559,6 +1695,7 @@ impl GitModule {
 
         let prev_branch = self.selected_branch().map(|b| b.name);
         self.branches = snap.branches;
+        self.remotes = snap.remotes;
         self.branch_rows.clear();
         self.branch_state = ListState::default();
         self.rebuild_branch_rows();
@@ -1625,14 +1762,38 @@ impl GitModule {
         self.behind = snap.behind;
         self.last_fetch = snap.last_fetch;
 
+        self.prepare_conflict_merge_view();
         self.load_selected_detail(tx);
         if !self.log_scope.is_default()
+            || self.log_ref_side.is_remote()
             || !self.log_filter.is_empty()
             || self.log_limit != LOG_LIMIT_DEFAULT
         {
             self.reload_log(tx);
         }
         self.spawn_repo_statuses(tx);
+    }
+
+    /// Consume `pending_conflict_merge` and focus the first conflicted file
+    /// in the three-pane merge view. The caller loads its detail afterwards.
+    pub(crate) fn prepare_conflict_merge_view(&mut self) {
+        if !std::mem::take(&mut self.pending_conflict_merge) {
+            return;
+        }
+        self.focus_first_conflict();
+    }
+
+    /// Select the first conflicted file in the three-pane merge view. Returns
+    /// `false` when no conflicted file remains.
+    pub(crate) fn focus_first_conflict(&mut self) -> bool {
+        let Some(idx) = self.files.iter().position(|f| f.is_conflicted()) else {
+            return false;
+        };
+        self.set_sub_tab(GitSubTab::Files);
+        self.focus = GitFocus::Detail;
+        self.file_view = GitFileView::Diff;
+        self.file_state.select(self.row_for(idx));
+        true
     }
 
     /// Open the hunk/line staging view for the selected file.
@@ -1843,6 +2004,24 @@ impl GitModule {
         tokio::spawn(async move {
             let res = fut.await;
             let _ = tx.send(Action::Git(GitAction::OperationFinished(res)));
+        });
+    }
+
+    /// Start a push / pull in the background while the header shows a spinner.
+    pub(crate) fn start_remote_op<F>(
+        &mut self,
+        tx: &mpsc::UnboundedSender<Action>,
+        op: GitRemoteOp,
+        fut: F,
+    ) where
+        F: std::future::Future<Output = Result<String, String>> + Send + 'static,
+    {
+        self.remote_busy = Some(op);
+        self.spinner_frame = 0;
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let res = fut.await;
+            let _ = tx.send(Action::Git(GitAction::RemoteOperationFinished(res)));
         });
     }
 }

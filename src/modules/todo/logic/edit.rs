@@ -56,7 +56,7 @@ impl TodoModule {
         Self::notify(tx, MSG_UNDO_DONE.to_string(), false);
     }
 
-    /// Items targeted by a leader action: multi-selection if any, else the
+    /// Items targeted by a direct action key: multi-selection if any, else the
     /// currently selected todo.
     pub(crate) fn target_ids(&self) -> Vec<u64> {
         let ids: Vec<u64> = self
@@ -85,7 +85,7 @@ impl TodoModule {
         self.multi_anchor = None;
     }
 
-    /// Select every todo in the active board column (`Space V`).
+    /// Select every todo in the active board column (`S`).
     pub(crate) fn select_all_in_column(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         self.multi_anchor = Some(0);
         let ids: Vec<u64> = self
@@ -312,7 +312,6 @@ impl TodoModule {
 
     /// Choose the first non-empty board column as the active one (Todo first).
     pub(crate) fn sync_board_to_visible(&mut self) {
-        self.space_pending = false;
         self.list_selected = 0;
         self.board_selected = 0;
         self.selected_subtask = None;
@@ -367,6 +366,16 @@ impl TodoModule {
         let Some(item) = self.store.items.iter().find(|i| i.id == id).cloned() else {
             return;
         };
+        // Reveal a sub-collection hidden under a collapsed repository before
+        // resolving the sidebar selection.
+        let hidden_repo = item
+            .collection
+            .as_deref()
+            .and_then(|name| self.sub_collection_repo(name))
+            .map(str::to_string);
+        if let Some(repo) = hidden_repo {
+            self.expand_repo(&repo);
+        }
         self.filter.clear();
         self.tag_filter = None;
         self.clear_multi();
@@ -605,9 +614,7 @@ impl TodoModule {
             return Some(name.to_string());
         }
         let last = self.store.last_collection.as_deref()?;
-        (self.store.collections.iter().any(|c| c == last)
-            || self.store.repo_collections.iter().any(|c| c == last))
-        .then(|| last.to_string())
+        self.collection_exists(last).then(|| last.to_string())
     }
 
     pub(crate) fn add_todo(&mut self, title: String, tx: &mpsc::UnboundedSender<Action>) {
@@ -1072,7 +1079,7 @@ impl TodoModule {
         remaining
     }
 
-    /// Fold/unfold inline subtasks of the selected todo (`Space F`).
+    /// Fold/unfold inline subtasks of the selected todo (`F`).
     pub(crate) fn toggle_collapse_current(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         let Some(id) = self.selected_item_id() else {
             Self::notify(tx, MSG_NO_TARGET.to_string(), true);
@@ -1587,7 +1594,7 @@ impl TodoModule {
         );
     }
 
-    /// Cycle the reminder repeat rule of all targeted todos (`Space R`).
+    /// Cycle the reminder repeat rule of all targeted todos (`C`).
     pub(crate) fn cycle_reminder_repeat(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         let ids = self.target_ids();
         if ids.is_empty() {
@@ -1631,7 +1638,7 @@ impl TodoModule {
         );
     }
 
-    /// Cycle the repeat rule of all targeted tasks (`Space q`).
+    /// Cycle the repeat rule of all targeted tasks (`Q`).
     pub(crate) fn cycle_task_repeat(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         let ids = self.target_ids();
         if ids.is_empty() {
@@ -1845,9 +1852,9 @@ impl TodoModule {
                 .iter()
                 .position(|e| match e {
                     SidebarEntry::All => target.is_none(),
-                    SidebarEntry::Collection(name) | SidebarEntry::RepoCollection(name) => {
-                        target == Some(name.as_str())
-                    }
+                    SidebarEntry::Collection(name)
+                    | SidebarEntry::RepoCollection(name)
+                    | SidebarEntry::RepoSubCollection { name, .. } => target == Some(name.as_str()),
                     SidebarEntry::Archive => false,
                 })
                 .unwrap_or(0);
@@ -1912,11 +1919,17 @@ impl TodoModule {
     }
 
     /// Collection targets offered by the move picker: `None` (uncategorized)
-    /// followed by user collections and repository collections.
+    /// followed by user collections, repository collections and their nested
+    /// sub-collections.
     pub(crate) fn move_targets(&self) -> Vec<Option<String>> {
         let mut targets: Vec<Option<String>> = vec![None];
         targets.extend(self.store.collections.iter().cloned().map(Some));
-        targets.extend(self.store.repo_collections.iter().cloned().map(Some));
+        for repo in &self.store.repo_collections {
+            targets.push(Some(repo.clone()));
+            if let Some(names) = self.store.repo_sub_collections.get(repo) {
+                targets.extend(names.iter().cloned().map(Some));
+            }
+        }
         targets
     }
 

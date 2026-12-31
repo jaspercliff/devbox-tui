@@ -1,6 +1,6 @@
 use super::*;
 use crate::modules::http::code_picker::PREVIEW_SCROLL_STEP;
-use crate::modules::utils::tools::copy_to_clipboard;
+use crate::modules::utils::tools::{copy_error_to_clipboard, copy_to_clipboard};
 
 const DEFAULT_NEW_REQUEST_NAME: &str = "New Request";
 const DEFAULT_NEW_URL: &str = "https://";
@@ -603,6 +603,10 @@ impl HttpModule {
     }
 
     fn copy_response_body(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        if let Some(err) = &self.response_error {
+            copy_error_to_clipboard(err, tx);
+            return;
+        }
         if let Some(resp) = &self.response {
             let body = resp.pretty_json.as_deref().unwrap_or(&resp.body);
             let notify = match copy_to_clipboard(body) {

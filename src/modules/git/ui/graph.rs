@@ -3,6 +3,7 @@ use super::super::constants::{
     GRAPH_REF_TAG_PREFIX, LINE_GRAPH_SPACE, LINE_GRAPH_STAR,
 };
 use super::super::graph::{GraphRow, lane_color_index};
+use super::text::sanitize_line;
 use crate::theme;
 use ratatui::{
     style::{Modifier, Style},
@@ -49,7 +50,7 @@ fn ref_pills(refs: &str) -> Vec<Span<'static>> {
             (r, theme::magenta())
         };
         pills.push(Span::styled(
-            format!(" {label} "),
+            format!(" {} ", sanitize_line(label)),
             Style::default()
                 .bg(color)
                 .fg(theme::bg())
@@ -86,7 +87,7 @@ pub(super) fn graph_list_item(row: &GraphRow, graph_width: usize) -> ListItem<'s
         first.push(Span::raw(" "));
     }
     first.push(Span::styled(
-        row.subject.clone(),
+        sanitize_line(&row.subject),
         Style::default().fg(theme::fg()),
     ));
 
@@ -99,7 +100,11 @@ pub(super) fn graph_list_item(row: &GraphRow, graph_width: usize) -> ListItem<'s
     ));
     if !row.author.is_empty() {
         second.push(Span::styled(
-            format!("{COMMIT_HEADER_META_SEP}{} · {} ", row.author, row.date),
+            format!(
+                "{COMMIT_HEADER_META_SEP}{} · {} ",
+                sanitize_line(&row.author),
+                row.date
+            ),
             Style::default().fg(theme::fg_muted()),
         ));
     }

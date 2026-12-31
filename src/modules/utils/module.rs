@@ -4,7 +4,7 @@ use super::ui;
 use crate::{
     action::{Action, UtilsAction},
     modules::Module,
-    modules::utils::tools::copy_to_clipboard,
+    modules::utils::tools::{copy_error_to_clipboard, copy_to_clipboard},
     modules::utils::tools::{kill_pid, kill_port},
     theme::VimMode,
 };
@@ -482,19 +482,23 @@ impl Module for UtilsModule {
                 self.confirm_kill_pid(false);
             }
             KeyCode::Char('y') => {
-                let out = self.active_output_text();
-                match copy_to_clipboard(&out) {
-                    Ok(()) => {
-                        let _ = tx.send(Action::Notify {
-                            message: "Copied output to clipboard".to_string(),
-                            is_error: false,
-                        });
-                    }
-                    Err(err) => {
-                        let _ = tx.send(Action::Notify {
-                            message: err,
-                            is_error: true,
-                        });
+                if let Some(err) = self.active_error_text() {
+                    copy_error_to_clipboard(err, tx);
+                } else {
+                    let out = self.active_output_text();
+                    match copy_to_clipboard(&out) {
+                        Ok(()) => {
+                            let _ = tx.send(Action::Notify {
+                                message: "Copied output to clipboard".to_string(),
+                                is_error: false,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Action::Notify {
+                                message: err,
+                                is_error: true,
+                            });
+                        }
                     }
                 }
             }
@@ -630,6 +634,29 @@ impl Module for UtilsModule {
                 ("Space K", "Kill port"),
                 ("j/k", "Move"),
             ],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::utils::tools::{MSG_ERROR_COPIED, MSG_ERROR_COPY_FAILED_PREFIX};
+
+    #[test]
+    fn y_copies_active_tool_error_and_keeps_it_visible() {
+        let mut module = UtilsModule::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        module.sub_tab = UtilsSubTab::Json;
+        module.json_error = Some("JSON parse error: boom".to_string());
+        module.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), &tx);
+        assert_eq!(module.json_error.as_deref(), Some("JSON parse error: boom"));
+        match rx.try_recv() {
+            Ok(Action::Notify { message, .. }) => assert!(
+                message == MSG_ERROR_COPIED || message.starts_with(MSG_ERROR_COPY_FAILED_PREFIX),
+                "unexpected notification: {message}"
+            ),
+            other => panic!("expected copy notification, got {other:?}"),
         }
     }
 }

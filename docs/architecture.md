@@ -1,6 +1,6 @@
 # 架构说明（Architecture）
 
-`xdeck` 采用 **Rust + Ratatui + Tokio** 的单向异步消息架构（TEA / Action-Event 模式），所有网络、Docker API、Git CLI 与端口扫描均在后台异步任务执行，确保 UI 主渲染线程零阻塞。
+`xdeck` 采用 **Rust + Ratatui + Tokio** 的单向异步消息架构（TEA / Action-Event 模式），所有网络、Docker API、Git CLI、GitHub CLI（`gh`）与端口扫描均在后台异步任务执行，确保 UI 主渲染线程零阻塞。
 
 ## 1. 核心事件循环
 
@@ -10,13 +10,13 @@
 
 1. **Tick 定时器**（默认 `250ms`，可在 `config.json` 配置）：驱动 Toast 过期、Todo 提醒检查、自动归档与会话定时持久化。
 2. **终端输入流**（`crossterm::event::EventStream`）：处理 `Event::Key`（仅响应 `Press`）与 `Event::Mouse`（单击/双击/拖拽）。
-3. **后台 `Action` 通道**（`mpsc::UnboundedReceiver<Action>`）：接收各异步任务回传的状态更新，并在执行 `docker exec -it` 时挂起/恢复终端。
+3. **后台 `Action` 通道**（`mpsc::UnboundedReceiver<Action>`）：接收各异步任务回传的状态更新，并在执行 `docker exec -it` 或打开外部编辑器时挂起/恢复终端；SSH 交互式会话改为在 TUI 内部通过 `portable-pty` 常驻运行，不再挂起终端。
 
 ## 2. 目录结构
 
 ```text
 src/
-├── main.rs            # 入口、事件循环、ExecShell 终端挂起/恢复
+├── main.rs            # 入口、事件循环、ExecShell / OpenCode 终端挂起/恢复
 ├── cli.rs             # 顶层 CLI 参数解析（模块直达 / update / api / 隐藏 Git 编辑器）
 ├── app.rs             # 全局 App Shell：Bufferline、Lualine、:命令模式、Help、Toast
 ├── action.rs          # 全局 Action 枚举与各模块子 Action
@@ -35,7 +35,9 @@ src/
     ├── docker/        # Bollard 容器/镜像/网络/卷/Stats/Exec、Compose 项目、文件浏览器（tar）、context/远程后端
     ├── http/          # Reqwest 客户端、OpenCollection YAML 工作区（含父目录聚合）、目录树、多环境
     ├── git/           # 异步 git CLI、两栏/三栏 Diff 对比、目录分组、分页高亮、行级暂存、blame、图形 log、交互式 rebase、多仓库/worktree、Stash、冲突解决
-    └── utils/         # JSON、Base64、LCS Diff、JWT、KillPort
+    ├── github/        # 异步 `gh` CLI 封装、Pulls / Issues / Actions 列表与详情、贡献热力图（GraphQL）、确认/输入/日志弹窗、子视图与过滤
+    ├── utils/         # JSON、Base64、LCS Diff、JWT、KillPort
+    └── ssh/           # ~/.ssh/config 主机发现、主机集合、内嵌 PTY 终端、远程命令、本地端口转发、双栏文件传输
 ```
 
 ## 3. 模块抽象（`Module` Trait）

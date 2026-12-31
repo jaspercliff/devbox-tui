@@ -205,7 +205,7 @@ impl TodoModule {
         self.current_branch = git_bridge::current_branch();
     }
 
-    /// Create (or jump to) a todo linked to the current Git branch (`Space f`).
+    /// Create (or jump to) a todo linked to the current Git branch (`f`).
     pub(crate) fn create_todo_from_branch(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         self.refresh_current_branch();
         let Some(branch) = self.current_branch.clone() else {

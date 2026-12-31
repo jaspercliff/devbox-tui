@@ -1,4 +1,5 @@
 use super::super::blame::{BlameLine, blame_color_index};
+use super::text::sanitize_line;
 use crate::theme;
 use ratatui::{
     style::{Modifier, Style, Stylize},
@@ -67,14 +68,17 @@ pub(super) fn blame_lines(
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("{:<12}  ", truncate(&bl.author, AUTHOR_MAX_LEN)),
+                format!(
+                    "{:<12}  ",
+                    truncate(&sanitize_line(&bl.author), AUTHOR_MAX_LEN)
+                ),
                 Style::default().fg(theme::fg()),
             ),
             Span::styled(
                 format!("{:<10}  ", bl.date),
                 Style::default().fg(theme::fg_muted()),
             ),
-            Span::styled(bl.content.clone(), Style::default().fg(theme::fg())),
+            Span::styled(sanitize_line(&bl.content), Style::default().fg(theme::fg())),
         ];
         if is_selected {
             spans = spans

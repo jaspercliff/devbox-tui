@@ -1,5 +1,6 @@
 use super::super::state::GitFileView;
 use super::highlight::highlight_diff_line;
+use super::text::sanitize_line;
 use crate::theme;
 use ratatui::{
     style::{Modifier, Style, Stylize},
@@ -73,7 +74,12 @@ pub(super) fn hunk_stage_lines(view: &GitFileView) -> Vec<Line<'static>> {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("Hunk {}/{}  {}", hi + 1, file.hunks.len(), hunk.header),
+                format!(
+                    "Hunk {}/{}  {}",
+                    hi + 1,
+                    file.hunks.len(),
+                    sanitize_line(&hunk.header)
+                ),
                 Style::default()
                     .fg(theme::cyan())
                     .add_modifier(Modifier::BOLD),
@@ -97,7 +103,8 @@ pub(super) fn hunk_stage_lines(view: &GitFileView) -> Vec<Line<'static>> {
                 line.old_line.map_or(0, |n| n),
                 line.new_line.map_or(0, |n| n)
             );
-            let mut rendered = highlight_diff_line(&line.text, &mut old_file, &mut new_file);
+            let mut rendered =
+                highlight_diff_line(&sanitize_line(&line.text), &mut old_file, &mut new_file);
             if selected {
                 rendered = Line::from(
                     rendered

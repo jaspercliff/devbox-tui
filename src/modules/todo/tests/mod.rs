@@ -28,9 +28,8 @@ pub(super) fn press(m: &mut TodoModule, keys: &str, tx: &mpsc::UnboundedSender<A
     }
 }
 
-/// Press the `Space` leader followed by `action`.
-pub(super) fn leader(m: &mut TodoModule, action: char, tx: &mpsc::UnboundedSender<Action>) {
-    press(m, " ", tx);
+/// Press a direct Todo action key in Normal mode.
+pub(super) fn action(m: &mut TodoModule, action: char, tx: &mpsc::UnboundedSender<Action>) {
     m.handle_key(key(KeyCode::Char(action)), tx);
 }
 
@@ -50,6 +49,8 @@ pub(super) fn module_with(
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     })
 }
 
@@ -167,42 +168,35 @@ fn test_add_todo_into_selected_collection_and_all_filter() {
 }
 
 #[test]
-fn test_space_prefix_move_between_columns() {
+fn test_direct_keys_move_between_columns() {
     let (mut m, tx, _rx) = module_with(vec![item(1, "任务", TodoStatus::Todo)]);
     assert_eq!(m.board_column, TodoColumn::Todo);
 
-    // Space alone arms the prefix; l moves the item to the next column with focus following.
-    m.handle_key(key(KeyCode::Char(' ')), &tx);
-    assert!(m.space_pending);
-    m.handle_key(key(KeyCode::Char('l')), &tx);
-    assert!(!m.space_pending);
+    // `L` moves the item to the next column with focus following.
+    m.handle_key(key(KeyCode::Char('L')), &tx);
     assert_eq!(m.store.items[0].status, TodoStatus::InProgress);
     assert_eq!(m.board_column, TodoColumn::InProgress);
     assert_eq!(m.board_selected, 0);
 
-    m.handle_key(key(KeyCode::Char(' ')), &tx);
-    m.handle_key(key(KeyCode::Char('l')), &tx);
+    m.handle_key(key(KeyCode::Char('L')), &tx);
     assert_eq!(m.store.items[0].status, TodoStatus::Done);
     assert_eq!(m.board_column, TodoColumn::Done);
     assert!(m.store.items[0].completed_at.is_some());
 
-    // Pressing Space then Space cancels without changing the item.
-    m.handle_key(key(KeyCode::Char(' ')), &tx);
-    m.handle_key(key(KeyCode::Char(' ')), &tx);
-    assert!(!m.space_pending);
-    assert_eq!(m.store.items[0].status, TodoStatus::Done);
-
     // At the right edge, moving further is a no-op.
-    m.handle_key(key(KeyCode::Char(' ')), &tx);
-    m.handle_key(key(KeyCode::Char('l')), &tx);
+    m.handle_key(key(KeyCode::Char('L')), &tx);
     assert_eq!(m.store.items[0].status, TodoStatus::Done);
 
-    // Space+h moves back left.
-    m.handle_key(key(KeyCode::Char(' ')), &tx);
-    m.handle_key(key(KeyCode::Char('h')), &tx);
+    // `H` moves back left.
+    m.handle_key(key(KeyCode::Char('H')), &tx);
     assert_eq!(m.store.items[0].status, TodoStatus::InProgress);
     assert_eq!(m.board_column, TodoColumn::InProgress);
     assert!(m.store.items[0].completed_at.is_none());
+
+    // Space is no longer a prefix and does nothing in Normal mode.
+    m.handle_key(key(KeyCode::Char(' ')), &tx);
+    m.handle_key(key(KeyCode::Char('H')), &tx);
+    assert_eq!(m.store.items[0].status, TodoStatus::Todo);
 }
 
 #[test]
@@ -277,6 +271,8 @@ fn test_sidebar_navigation_and_focus() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     };
     let (mut m, tx, _rx) = module_with_store(store);
     assert_eq!(m.focus, TodoFocus::List);
@@ -298,53 +294,61 @@ fn test_sidebar_navigation_and_focus() {
     assert_eq!(m.focus, TodoFocus::List);
 
     // v jumps to archive and back to All.
-    leader(&mut m, 'v', &tx);
+    action(&mut m, 'V', &tx);
     assert_eq!(m.sidebar_selected, 0);
     assert!(!m.in_archive_view());
-    leader(&mut m, 'v', &tx);
+    action(&mut m, 'V', &tx);
     assert!(m.in_archive_view());
 }
 
 #[test]
-fn test_auto_archive_completed_older_than_week() {
-    let now = chrono::Local::now().naive_local();
-    let old = (now - chrono::Duration::days(8))
-        .format("%Y-%m-%d %H:%M")
-        .to_string();
-    let recent = (now - chrono::Duration::days(2))
-        .format("%Y-%m-%d %H:%M")
-        .to_string();
+fn test_auto_archive_runs_once_per_week_and_archives_all_done() {
+    let mut done_recent = item(1, "本周完成", TodoStatus::Done);
+    done_recent.completed_at = Some(now_stamp());
+    let done_no_time = item(2, "无完成时间", TodoStatus::Done);
+    let todo = item(3, "未开始", TodoStatus::Todo);
+    let in_progress = item(4, "进行中", TodoStatus::InProgress);
+    let mut done_archived = item(5, "已归档", TodoStatus::Done);
+    done_archived.archived_at = Some("2026-01-01 00:00".to_string());
 
-    let mut old_done = item(1, "一周前完成", TodoStatus::Done);
-    old_done.completed_at = Some(old);
-    let mut recent_done = item(2, "昨天完成", TodoStatus::Done);
-    recent_done.completed_at = Some(recent);
-    let mut old_todo = item(3, "未开始但创建很久", TodoStatus::Todo);
-    old_todo.created_at = (now - chrono::Duration::days(30))
-        .format("%Y-%m-%d %H:%M")
-        .to_string();
-    let mut old_archived = item(4, "已归档", TodoStatus::Done);
-    old_archived.completed_at = Some(
-        (now - chrono::Duration::days(20))
-            .format("%Y-%m-%d %H:%M")
-            .to_string(),
-    );
-    old_archived.archived_at = Some("2026-01-01 00:00".to_string());
-
-    let (mut m, _tx, _rx) = module_with(vec![old_done, recent_done, old_todo, old_archived]);
-    let archived = m.auto_archive_stale(None);
-    assert_eq!(archived, 1);
-
+    let (mut m, _tx, _rx) = module_with(vec![
+        done_recent,
+        done_no_time,
+        todo,
+        in_progress,
+        done_archived,
+    ]);
     let by_id =
         |m: &TodoModule, id: u64| m.store.items.iter().find(|i| i.id == id).unwrap().clone();
-    assert!(by_id(&m, 1).is_archived());
-    assert!(!by_id(&m, 2).is_archived());
-    assert!(!by_id(&m, 3).is_archived());
-    assert!(by_id(&m, 4).is_archived());
 
-    assert_eq!(m.count_for(TodoStatus::Done), 1);
-    assert_eq!(m.archived_count(), 2);
-    assert_eq!(m.auto_archive_stale(None), 0);
+    // A store without a recorded run only records the baseline; nothing moves.
+    assert_eq!(m.auto_archive_weekly(None), 0);
+    assert!(m.store.last_auto_archive.is_some());
+    assert!(!by_id(&m, 1).is_archived());
+    assert!(!by_id(&m, 2).is_archived());
+
+    // Still inside the same week: no run even though completed items exist.
+    assert_eq!(m.auto_archive_weekly(None), 0);
+    assert!(!by_id(&m, 1).is_archived());
+
+    // Pretend the last run was before this week's Monday 00:00: all completed
+    // items are archived regardless of when they were completed.
+    m.store.last_auto_archive = Some("2000-01-03 00:00".to_string());
+    assert_eq!(m.auto_archive_weekly(None), 2);
+    assert!(by_id(&m, 1).is_archived());
+    assert!(by_id(&m, 2).is_archived());
+    assert!(!by_id(&m, 3).is_archived());
+    assert!(!by_id(&m, 4).is_archived());
+    assert!(by_id(&m, 5).is_archived());
+    assert_eq!(m.count_for(TodoStatus::Done), 0);
+    assert_eq!(m.archived_count(), 3);
+
+    // The run is recorded, so the same week does not archive newly completed items.
+    let mut fresh = item(6, "刚完成", TodoStatus::Done);
+    fresh.completed_at = Some(now_stamp());
+    m.store.items.push(fresh);
+    assert_eq!(m.auto_archive_weekly(None), 0);
+    assert!(!by_id(&m, 6).is_archived());
 }
 
 #[test]
@@ -358,12 +362,12 @@ fn test_archive_only_done_and_restore() {
     // Selecting a not-done todo and pressing a must not archive it.
     m.select_sidebar(0);
     select_item(&mut m, 1);
-    leader(&mut m, 'a', &tx);
+    action(&mut m, 'a', &tx);
     assert_eq!(m.archived_count(), 0);
 
     // Archive the done one from All view.
     select_item(&mut m, 2);
-    leader(&mut m, 'a', &tx);
+    action(&mut m, 'a', &tx);
     assert_eq!(m.archived_count(), 1);
     assert_eq!(m.count_for(TodoStatus::Done), 0);
     assert!(
@@ -376,7 +380,7 @@ fn test_archive_only_done_and_restore() {
     );
 
     // Archive view: Enter restores it back to Done (and keeps its collection).
-    leader(&mut m, 'v', &tx);
+    action(&mut m, 'V', &tx);
     assert!(m.in_archive_view());
     assert_eq!(m.visible_items().len(), 1);
     m.handle_key(key(KeyCode::Enter), &tx);
@@ -410,6 +414,8 @@ fn test_archive_all_is_scoped_and_clear_archive() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     };
     let (mut m, tx, _rx) = module_with_store(store);
 
@@ -426,7 +432,7 @@ fn test_archive_all_is_scoped_and_clear_archive() {
     assert_eq!(m.archived_count(), 3);
 
     m.select_sidebar(m.sidebar_entries().len() - 1);
-    leader(&mut m, 'c', &tx);
+    action(&mut m, 'c', &tx);
     assert_eq!(m.modal, TodoModal::ConfirmClearArchive);
     m.handle_key(key(KeyCode::Char('y')), &tx);
     assert_eq!(m.archived_count(), 0);
@@ -579,6 +585,8 @@ fn test_store_roundtrip_and_legacy_compat() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     };
     save_to(&path, &store);
     let loaded = load_from(&path);
@@ -608,7 +616,7 @@ fn test_preset_and_custom_reminder_flow() {
     let (mut m, tx, _rx) = module_with(vec![item(1, "写周报", TodoStatus::Todo)]);
 
     // r opens the reminder picker.
-    leader(&mut m, 'r', &tx);
+    action(&mut m, 'R', &tx);
     assert!(matches!(
         m.modal,
         TodoModal::ReminderPicker { id: 1, selected: 0 }
@@ -625,7 +633,7 @@ fn test_preset_and_custom_reminder_flow() {
     assert!(!m.store.items[0].remind_fired);
 
     // Move to "自定义时间…" (index 5) and open the input modal.
-    leader(&mut m, 'r', &tx);
+    action(&mut m, 'R', &tx);
     for _ in 0..REMINDER_PRESETS.len() {
         m.handle_key(key(KeyCode::Char('j')), &tx);
     }
@@ -655,7 +663,7 @@ fn test_preset_and_custom_reminder_flow() {
     );
 
     // Picker layout: presets, custom time, repeat daily, repeat weekly, clear (last).
-    leader(&mut m, 'r', &tx);
+    action(&mut m, 'R', &tx);
     for _ in 0..REMINDER_CLEAR {
         m.handle_key(key(KeyCode::Char('j')), &tx);
     }
@@ -746,7 +754,7 @@ fn test_archive_view_cannot_set_reminder() {
     archived.archived_at = Some("2026-12-24 17:00".to_string());
     let (mut m, tx, _rx) = module_with(vec![archived]);
     m.toggle_archive_view();
-    leader(&mut m, 'r', &tx);
+    action(&mut m, 'R', &tx);
     assert_eq!(m.modal, TodoModal::None);
     assert_eq!(m.store.items[0].remind_at, None);
 }
@@ -796,6 +804,8 @@ fn test_select_item_from_telescope_clears_filters_and_jumps() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     });
     m.filter = "nomatch".to_string();
     m.tag_filter = Some("work".to_string());

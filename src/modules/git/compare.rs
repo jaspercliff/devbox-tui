@@ -508,6 +508,20 @@ pub fn resolve_conflict_hunk(
     out
 }
 
+/// Resolve every conflict hunk in `lines` with the same `choice`.
+pub fn resolve_all_conflict_hunks(lines: &[String], choice: ConflictChoice) -> Vec<String> {
+    let total = parse_conflict_hunks(lines).len();
+    let mut out = lines.to_vec();
+    for _ in 0..total {
+        let hunks = parse_conflict_hunks(&out);
+        let Some(hunk) = hunks.first() else {
+            break;
+        };
+        out = resolve_conflict_hunk(&out, hunk, choice);
+    }
+    out
+}
+
 /// One visible row of the Branches list: a Local/Remote/Tags header or a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BranchRow {
@@ -542,10 +556,13 @@ pub fn build_branch_rows(branches: &[GitBranchItem], filter: &str) -> Vec<Branch
     rows
 }
 
-/// One visible row of the Files list. In grouped mode directory rows are
-/// interleaved with file rows; `index` always refers to `GitModule::files`.
+/// One visible row of the Files list: lazygit-style Unstaged / Staged section
+/// headers, plus directory and file rows (`index` refers to `GitModule::files`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileRow {
+    Section {
+        label: &'static str,
+    },
     Dir {
         path: String,
         depth: usize,
@@ -563,6 +580,10 @@ impl FileRow {
             Self::File { index, .. } => Some(*index),
             _ => None,
         }
+    }
+
+    pub fn is_selectable(&self) -> bool {
+        matches!(self, Self::File { .. } | Self::Dir { .. })
     }
 }
 
@@ -585,19 +606,38 @@ fn build_rows_for_entries(
     rows
 }
 
-/// Build the Files list rows for every changed file in a single lazygit-style
-/// list (no Staged / Unstaged sections), optionally directory-grouped.
+/// Build the Files rows grouped into lazygit-style `Unstaged changes` and
+/// `Staged changes` sections (always both when there is any change), each of
+/// which can be flat or directory-grouped. Conflicted files stay unstaged.
 pub fn build_status_file_rows(
     files: &[GitStatusItem],
     grouped: bool,
     collapsed: &[String],
 ) -> Vec<FileRow> {
-    let entries: Vec<(usize, &str)> = files
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let unstaged: Vec<(usize, &str)> = files
         .iter()
         .enumerate()
+        .filter(|(_, f)| !f.is_staged() || f.is_conflicted())
         .map(|(idx, file)| (idx, file.path.as_str()))
         .collect();
-    build_rows_for_entries(&entries, grouped, collapsed)
+    let staged: Vec<(usize, &str)> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.is_staged() && !f.is_conflicted())
+        .map(|(idx, file)| (idx, file.path.as_str()))
+        .collect();
+    let mut rows = Vec::new();
+    for (label, group) in [
+        (LABEL_UNSTAGED_CHANGES, &unstaged),
+        (LABEL_STAGED_CHANGES, &staged),
+    ] {
+        rows.push(FileRow::Section { label });
+        rows.extend(build_rows_for_entries(group, grouped, collapsed));
+    }
+    rows
 }
 
 fn emit_level(
@@ -714,10 +754,47 @@ index 1111111..2222222 100644
         assert_eq!(
             build_file_rows(&paths, false, &[]),
             vec![
+                FileRow::Section {
+                    label: LABEL_UNSTAGED_CHANGES
+                },
                 FileRow::File { index: 0, depth: 0 },
-                FileRow::File { index: 1, depth: 0 }
+                FileRow::File { index: 1, depth: 0 },
+                FileRow::Section {
+                    label: LABEL_STAGED_CHANGES
+                },
             ]
         );
+    }
+
+    #[test]
+    fn test_build_rows_splits_staged_and_unstaged_sections() {
+        let files = [
+            GitStatusItem {
+                path: "b.rs".to_string(),
+                index_status: 'M',
+                worktree_status: ' ',
+            },
+            GitStatusItem {
+                path: "a.rs".to_string(),
+                index_status: ' ',
+                worktree_status: 'M',
+            },
+        ];
+        let rows = build_status_file_rows(&files, false, &[]);
+        assert_eq!(
+            rows,
+            vec![
+                FileRow::Section {
+                    label: LABEL_UNSTAGED_CHANGES
+                },
+                FileRow::File { index: 1, depth: 0 },
+                FileRow::Section {
+                    label: LABEL_STAGED_CHANGES
+                },
+                FileRow::File { index: 0, depth: 0 },
+            ]
+        );
+        assert!(rows.iter().any(|row| !row.is_selectable()));
     }
 
     #[test]
@@ -726,6 +803,12 @@ index 1111111..2222222 100644
         let rows = build_file_rows(&paths, true, &[]);
         assert_eq!(
             rows[0],
+            FileRow::Section {
+                label: LABEL_UNSTAGED_CHANGES
+            }
+        );
+        assert_eq!(
+            rows[1],
             FileRow::Dir {
                 path: "src/".to_string(),
                 depth: 0,
@@ -733,22 +816,28 @@ index 1111111..2222222 100644
             }
         );
         assert_eq!(
-            rows[1],
+            rows[2],
             FileRow::Dir {
                 path: "src/lib/".to_string(),
                 depth: 1,
                 collapsed: false
             }
         );
-        assert_eq!(rows[2], FileRow::File { index: 1, depth: 2 });
-        assert_eq!(rows[3], FileRow::File { index: 0, depth: 1 });
-        assert_eq!(rows[4], FileRow::File { index: 2, depth: 0 });
-        assert_eq!(row_for_file(&rows, 1), Some(2));
+        assert_eq!(rows[3], FileRow::File { index: 1, depth: 2 });
+        assert_eq!(rows[4], FileRow::File { index: 0, depth: 1 });
+        assert_eq!(rows[5], FileRow::File { index: 2, depth: 0 });
+        assert_eq!(
+            rows[6],
+            FileRow::Section {
+                label: LABEL_STAGED_CHANGES
+            }
+        );
+        assert_eq!(row_for_file(&rows, 1), Some(3));
 
         let collapsed = vec!["src/".to_string()];
         let rows = build_file_rows(&paths, true, &collapsed);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1], FileRow::File { index: 2, depth: 0 });
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2], FileRow::File { index: 2, depth: 0 });
         assert_eq!(row_for_file(&rows, 0), None);
     }
 
@@ -767,6 +856,78 @@ index 1111111..2222222 100644
             theirs: vec!["x".to_string(), "y".to_string()],
         };
         assert_eq!(sides.line_count(), 3);
+    }
+
+    const TWO_HUNKS: &str = "\
+header
+<<<<<<< HEAD
+ours-1
+=======
+theirs-1
+>>>>>>> feat
+middle
+<<<<<<< HEAD
+ours-2
+=======
+theirs-2
+>>>>>>> feat
+tail
+";
+
+    fn two_hunk_lines() -> Vec<String> {
+        TWO_HUNKS.lines().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn test_resolve_conflict_hunk_supports_left_right_and_both() {
+        let lines = two_hunk_lines();
+        let hunk = &parse_conflict_hunks(&lines)[0];
+        assert_eq!(
+            resolve_conflict_hunk(&lines, hunk, ConflictChoice::Ours),
+            vec![
+                "header",
+                "ours-1",
+                "middle",
+                "<<<<<<< HEAD",
+                "ours-2",
+                "=======",
+                "theirs-2",
+                ">>>>>>> feat",
+                "tail"
+            ]
+        );
+        assert_eq!(
+            resolve_conflict_hunk(&lines, hunk, ConflictChoice::Theirs),
+            vec![
+                "header",
+                "theirs-1",
+                "middle",
+                "<<<<<<< HEAD",
+                "ours-2",
+                "=======",
+                "theirs-2",
+                ">>>>>>> feat",
+                "tail"
+            ]
+        );
+        let both = resolve_conflict_hunk(&lines, hunk, ConflictChoice::Both);
+        assert_eq!(&both[..4], &["header", "ours-1", "theirs-1", "middle"]);
+        assert_eq!(parse_conflict_hunks(&both).len(), 1);
+    }
+
+    #[test]
+    fn test_resolve_all_conflict_hunks_resolves_every_block() {
+        let lines = two_hunk_lines();
+        let resolved = resolve_all_conflict_hunks(&lines, ConflictChoice::Both);
+        assert_eq!(
+            resolved,
+            vec![
+                "header", "ours-1", "theirs-1", "middle", "ours-2", "theirs-2", "tail"
+            ]
+        );
+        assert!(parse_conflict_hunks(&resolved).is_empty());
+        let ours = resolve_all_conflict_hunks(&lines, ConflictChoice::Ours);
+        assert_eq!(ours, vec!["header", "ours-1", "middle", "ours-2", "tail"]);
     }
 
     #[test]

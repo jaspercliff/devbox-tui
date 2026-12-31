@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,14 @@ pub struct Session {
     /// Active Git repository/worktree path and registered repositories.
     pub git_repo_path: Option<String>,
     pub git_repos: Vec<String>,
+    pub github_sub_tab: Option<String>,
+    pub github_pull_filter: Option<String>,
+    pub github_issue_filter: Option<String>,
+    pub ssh_selected_host: Option<String>,
+    pub ssh_recent_hosts: Vec<String>,
+    pub ssh_collections: Vec<crate::modules::ssh::SshCollection>,
+    pub ssh_host_notes: HashMap<String, String>,
+    pub ssh_active_collection: Option<String>,
     pub command_history: Vec<String>,
 }
 
@@ -73,6 +81,8 @@ pub fn save(session: &Session) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::Session;
 
     #[test]
@@ -109,6 +119,18 @@ mod tests {
             git_collapsed_dirs: vec!["src/".to_string()],
             git_repo_path: Some("/tmp/repo".to_string()),
             git_repos: vec!["/tmp/repo".to_string()],
+            github_sub_tab: Some("issues".to_string()),
+            github_pull_filter: Some("review".to_string()),
+            github_issue_filter: Some("created".to_string()),
+            ssh_selected_host: Some("dev".to_string()),
+            ssh_recent_hosts: vec!["dev".to_string(), "prod".to_string()],
+            ssh_collections: vec![crate::modules::ssh::SshCollection {
+                name: "Prod".to_string(),
+                hosts: vec!["prod".to_string()],
+                parent: None,
+            }],
+            ssh_host_notes: HashMap::from([("prod".to_string(), "Primary database".to_string())]),
+            ssh_active_collection: Some("Prod".to_string()),
             command_history: vec![":q".to_string()],
         };
         let json = serde_json::to_string(&session).unwrap();
@@ -134,6 +156,19 @@ mod tests {
         assert_eq!(back.git_detail_page, 1);
         assert!(back.git_group_dirs);
         assert_eq!(back.git_collapsed_dirs, vec!["src/"]);
+        assert_eq!(back.github_sub_tab.as_deref(), Some("issues"));
+        assert_eq!(back.github_pull_filter.as_deref(), Some("review"));
+        assert_eq!(back.github_issue_filter.as_deref(), Some("created"));
+        assert_eq!(back.ssh_selected_host.as_deref(), Some("dev"));
+        assert_eq!(back.ssh_recent_hosts, vec!["dev", "prod"]);
+        assert_eq!(back.ssh_collections.len(), 1);
+        assert_eq!(back.ssh_collections[0].name, "Prod");
+        assert_eq!(back.ssh_collections[0].parent, None);
+        assert_eq!(
+            back.ssh_host_notes.get("prod").map(String::as_str),
+            Some("Primary database")
+        );
+        assert_eq!(back.ssh_active_collection.as_deref(), Some("Prod"));
         assert_eq!(back.command_history, vec![":q"]);
 
         // Missing fields fall back to defaults (forward/backward compatible).

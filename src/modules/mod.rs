@@ -3,7 +3,9 @@ pub mod ai;
 mod click_tests;
 pub mod docker;
 pub mod git;
+pub mod github;
 pub mod http;
+pub mod ssh;
 pub mod todo;
 pub mod utils;
 
@@ -29,6 +31,8 @@ pub trait Module {
     ) {
     }
     fn update(&mut self, action: &Action, tx: &mpsc::UnboundedSender<Action>);
+    /// Called on every UI tick while this module is active (spinner animation).
+    fn on_tick(&mut self) {}
     fn render(&mut self, frame: &mut Frame, area: Rect);
     fn keybindings(&self) -> &'static [(&'static str, &'static str)];
     fn is_capturing_input(&self) -> bool {

@@ -88,7 +88,7 @@ fn test_branch_dialog_prefix_candidate_and_confirm() {
     let (mut m, tx, mut rx) =
         module_with(vec![item(1, "修复 Kafka offset 闪退", TodoStatus::Todo)]);
     select_item(&mut m, 1);
-    leader(&mut m, KEY_BRANCH_DIALOG, &tx);
+    action(&mut m, KEY_BRANCH_DIALOG, &tx);
     assert!(matches!(m.modal, TodoModal::BranchName { .. }));
     let initial_prefix = match &m.modal {
         TodoModal::BranchName { prefix_index, .. } => *prefix_index,
@@ -151,7 +151,7 @@ fn test_branch_command_opens_dialog_for_english_title() {
 fn test_click_prefix_and_candidate_in_branch_dialog() {
     let (mut m, tx, _) = module_with(vec![item(1, "修复登录页面闪退", TodoStatus::Todo)]);
     select_item(&mut m, 1);
-    leader(&mut m, KEY_BRANCH_DIALOG, &tx);
+    action(&mut m, KEY_BRANCH_DIALOG, &tx);
     let target = git_bridge::branch_prefixes().len().saturating_sub(1) as u16;
     m.handle_click(BRANCH_PREFIX, target, 0, false, &tx);
     let TodoModal::BranchName { prefix_index, .. } = branch_dialog(&m) else {
@@ -177,7 +177,7 @@ fn test_click_prefix_and_candidate_in_branch_dialog() {
 fn test_invalid_branch_name_keeps_dialog_open() {
     let (mut m, tx, mut rx) = module_with(vec![item(1, "修复登录页面", TodoStatus::Todo)]);
     select_item(&mut m, 1);
-    leader(&mut m, KEY_BRANCH_DIALOG, &tx);
+    action(&mut m, KEY_BRANCH_DIALOG, &tx);
     // No name typed yet: confirm is rejected and the dialog stays open.
     m.handle_key(key(KeyCode::Enter), &tx);
     assert!(matches!(m.modal, TodoModal::BranchName { .. }));

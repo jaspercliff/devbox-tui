@@ -67,7 +67,6 @@ impl DockerModule {
             confirm_modal: None,
             pending_g: false,
             pending_d: false,
-            space_pending: false,
             pending_ctrl_w: false,
             pending_toggle: None,
             restore_container_id: None,

@@ -13,6 +13,7 @@ use crate::{
         docker::client::ContainerItem,
         git::client::{GitBranchItem, GitStatusItem},
         http::client::{HttpHistoryEntry, HttpRequestSpec},
+        ssh::SshHost,
         todo::TodoItem,
     },
     theme,
@@ -24,6 +25,7 @@ const CATEGORY_DOCKER: &str = "Docker";
 const CATEGORY_GIT: &str = "Git";
 const CATEGORY_UTILS: &str = "Utils";
 const CATEGORY_TODO: &str = "Todo";
+const CATEGORY_SSH: &str = "SSH";
 
 const LABEL_BRANCH_PREFIX: &str = "branch: ";
 const LABEL_FILE_PREFIX: &str = "file: ";
@@ -32,7 +34,9 @@ const LABEL_HISTORY_STATUS_OPEN: &str = " [";
 const LABEL_HISTORY_STATUS_CLOSE: &str = "]";
 const LABEL_HISTORY_UNKNOWN: &str = "unknown";
 
-const TAB_LABELS: [&str; 5] = ["1:todo", "2:docker", "3:http", "4:git", "5:utils"];
+const TAB_LABELS: [&str; 7] = [
+    "1:todo", "2:docker", "3:http", "4:git", "5:github", "6:utils", "7:ssh",
+];
 const UTILS_TOOLS: [(&str, &str); 5] = [
     ("json", "JSON Formatter"),
     ("enc", "Base64 Encode/Decode"),
@@ -51,6 +55,7 @@ pub enum TelescopeTarget {
     GitFile(String),
     UtilsTool(&'static str),
     TodoItem(u64),
+    SshHost(String),
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +73,7 @@ pub fn collect_entries(
     git_branches: &[GitBranchItem],
     git_files: &[GitStatusItem],
     todo_items: &[TodoItem],
+    ssh_hosts: &[SshHost],
 ) -> Vec<TelescopeEntry> {
     let mut entries = Vec::new();
 
@@ -134,6 +140,14 @@ pub fn collect_entries(
             category: CATEGORY_TODO,
             label: format!("{} {}", item.status.icon(), item.title),
             target: TelescopeTarget::TodoItem(item.id),
+        });
+    }
+
+    for host in ssh_hosts {
+        entries.push(TelescopeEntry {
+            category: CATEGORY_SSH,
+            label: format!("{} ({})", host.alias, host.display_target()),
+            target: TelescopeTarget::SshHost(host.alias.clone()),
         });
     }
 
@@ -259,6 +273,7 @@ impl TelescopeState {
                     CATEGORY_GIT => theme::green(),
                     CATEGORY_UTILS => theme::magenta(),
                     CATEGORY_TODO => theme::orange(),
+                    CATEGORY_SSH => theme::cyan(),
                     _ => theme::fg_muted(),
                 };
                 ListItem::new(Line::from(vec![
@@ -367,6 +382,7 @@ mod tests {
                 remind_anchor_day: None,
                 due_anchor_day: None,
             }],
+            &[],
         );
 
         assert!(entries.iter().any(|e| matches!(
@@ -394,7 +410,7 @@ mod tests {
 
         history_entry.status = None;
         history_entry.error = Some("timeout".to_string());
-        let only_history = collect_entries(&[], &[history_entry], &[], &[], &[], &[]);
+        let only_history = collect_entries(&[], &[history_entry], &[], &[], &[], &[], &[]);
         assert!(
             only_history
                 .iter()
@@ -403,6 +419,24 @@ mod tests {
                 .label
                 .contains("timeout")
         );
+    }
+
+    #[test]
+    fn test_collect_ssh_host_entries() {
+        let host = SshHost {
+            alias: "dev".to_string(),
+            hostname: "10.0.0.1".to_string(),
+            user: Some("alice".to_string()),
+            port: None,
+            identity_file: None,
+            proxy_jump: None,
+            source: crate::modules::ssh::SshHostSource::SshConfig,
+        };
+        let entries = collect_entries(&[], &[], &[], &[], &[], &[], &[host]);
+        assert!(entries.iter().any(|e| matches!(
+            e.target,
+            TelescopeTarget::SshHost(ref alias) if alias == "dev"
+        )));
     }
 
     #[test]

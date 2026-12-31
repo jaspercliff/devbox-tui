@@ -2,7 +2,7 @@ use super::super::constants::*;
 use super::super::*;
 
 impl TodoModule {
-    /// Archive the targeted completed todo(s) (`Space a`).
+    /// Archive the targeted completed todo(s) (`a`).
     pub(crate) fn archive_selected(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         if self.in_archive_view() {
             Self::notify(tx, MSG_ALREADY_ARCHIVE_VIEW.to_string(), true);
@@ -175,18 +175,17 @@ impl TodoModule {
             return;
         }
         self.record_undo();
-        let known_user = &self.store.collections;
-        let known_repo = &self.store.repo_collections;
+        let keep_collection = self.store.items[index]
+            .collection
+            .as_deref()
+            .is_none_or(|name| self.collection_exists(name));
         let stamp = now_stamp();
         let item = &mut self.store.items[index];
         let title = item.title.clone();
         item.archived_at = None;
         // Give the restored todo a fresh 7-day window before auto-archiving.
         item.completed_at = Some(stamp);
-        if let Some(name) = &item.collection
-            && !known_user.contains(name)
-            && !known_repo.contains(name)
-        {
+        if !keep_collection {
             item.collection = None;
         }
         self.clear_multi();
@@ -214,7 +213,19 @@ impl TodoModule {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn add_collection(&mut self, name: String, tx: &mpsc::UnboundedSender<Action>) {
+        self.add_collection_under(None, name, tx);
+    }
+
+    /// Create a collection; when `repo` is set it is nested under that
+    /// repository collection, otherwise it is a top-level custom collection.
+    pub(crate) fn add_collection_under(
+        &mut self,
+        repo: Option<&str>,
+        name: String,
+        tx: &mpsc::UnboundedSender<Action>,
+    ) {
         let name = name.trim().to_string();
         if name.is_empty() {
             Self::notify(tx, MSG_COLLECTION_NAME_EMPTY.to_string(), true);
@@ -224,7 +235,12 @@ impl TodoModule {
             Self::notify(tx, format!("'{name}'{MSG_RESERVED_NAME_SUFFIX}"), true);
             return;
         }
-        if self.store.collections.iter().any(|c| c == &name) {
+        if let Some(repo) = repo
+            && !self.store.repo_collections.iter().any(|c| c == repo)
+        {
+            return;
+        }
+        if self.store.collections.iter().any(|c| c == &name) || self.sub_collection_exists(&name) {
             Self::notify(
                 tx,
                 format!("{MSG_COLLECTION_EXISTS_PREFIX}{name}{MSG_COLLECTION_EXISTS_SUFFIX}"),
@@ -237,9 +253,26 @@ impl TodoModule {
             return;
         }
         self.record_undo();
-        self.store.collections.push(name.clone());
-        // All is index 0, so the freshly appended collection is at `len()`.
-        self.sidebar_selected = self.store.collections.len();
+        match repo {
+            Some(repo) => self
+                .store
+                .repo_sub_collections
+                .entry(repo.to_string())
+                .or_default()
+                .push(name.clone()),
+            None => self.store.collections.push(name.clone()),
+        }
+        // A newly created sub-collection must be visible even when its
+        // repository row was collapsed.
+        if let Some(repo) = repo {
+            self.expand_repo(repo);
+        }
+        // Jump to the freshly created entry.
+        self.sidebar_selected = self
+            .sidebar_entries()
+            .iter()
+            .position(|entry| entry.collection_name() == Some(name.as_str()))
+            .unwrap_or(0);
         self.clear_multi();
         self.sync_board_to_visible();
         self.persist();
@@ -264,7 +297,7 @@ impl TodoModule {
         if new == old {
             return;
         }
-        if self.store.collections.iter().any(|c| c == &new) {
+        if self.store.collections.iter().any(|c| c == &new) || self.sub_collection_exists(&new) {
             Self::notify(
                 tx,
                 format!("{MSG_COLLECTION_EXISTS_PREFIX}{new}{MSG_COLLECTION_EXISTS_SUFFIX}"),
@@ -276,11 +309,18 @@ impl TodoModule {
             Self::notify(tx, MSG_REPO_COLLECTION_CONFLICT.to_string(), true);
             return;
         }
-        if !self.store.collections.iter().any(|c| c == old) {
+        let sub_repo = self.sub_collection_repo(old).map(str::to_string);
+        if sub_repo.is_none() && !self.store.collections.iter().any(|c| c == old) {
             return;
         }
         self.record_undo();
-        if let Some(slot) = self.store.collections.iter_mut().find(|c| *c == old) {
+        if let Some(repo) = sub_repo {
+            if let Some(names) = self.store.repo_sub_collections.get_mut(&repo)
+                && let Some(slot) = names.iter_mut().find(|n| *n == old)
+            {
+                *slot = new.clone();
+            }
+        } else if let Some(slot) = self.store.collections.iter_mut().find(|c| *c == old) {
             *slot = new.clone();
         }
         for item in &mut self.store.items {
@@ -299,11 +339,22 @@ impl TodoModule {
     }
 
     pub(crate) fn delete_collection(&mut self, name: &str, tx: &mpsc::UnboundedSender<Action>) {
-        let Some(index) = self.store.collections.iter().position(|c| c == name) else {
+        let custom_index = self.store.collections.iter().position(|c| c == name);
+        let sub_repo = self.sub_collection_repo(name).map(str::to_string);
+        if custom_index.is_none() && sub_repo.is_none() {
             return;
-        };
+        }
         self.record_undo();
-        self.store.collections.remove(index);
+        if let Some(index) = custom_index {
+            self.store.collections.remove(index);
+        } else if let Some(repo) = sub_repo
+            && let Some(names) = self.store.repo_sub_collections.get_mut(&repo)
+        {
+            names.retain(|n| n != name);
+            if names.is_empty() {
+                self.store.repo_sub_collections.remove(&repo);
+            }
+        }
         let mut freed = 0;
         for item in &mut self.store.items {
             if item.collection.as_deref() == Some(name) {

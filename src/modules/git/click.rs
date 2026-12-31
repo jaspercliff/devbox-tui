@@ -40,7 +40,7 @@ impl GitModule {
                 }
                 self.focus = GitFocus::List;
                 let row = a as usize;
-                if row >= self.current_list_len() {
+                if row >= self.current_list_len() || !self.row_selectable(row) {
                     return;
                 }
                 self.current_list_state_mut().select(Some(row));
@@ -82,6 +82,10 @@ impl GitModule {
                     GitInputMode::ConfirmDiscard { .. }
                         | GitInputMode::ConfirmDropStash { .. }
                         | GitInputMode::ConfirmRemoveWorktree { .. }
+                        | GitInputMode::ConfirmRemoveWorktreeAndDeleteBranch { .. }
+                        | GitInputMode::WorktreeError { .. }
+                        | GitInputMode::BranchError { .. }
+                        | GitInputMode::AuthError { .. }
                         | GitInputMode::ConfirmUndoCommit
                         | GitInputMode::ConfirmForcePush
                         | GitInputMode::ConfirmSetUpstream { .. }
@@ -123,6 +127,7 @@ impl GitModule {
                     2 => KeyCode::Char('m'),
                     3 => KeyCode::Char('a'),
                     5 => KeyCode::Char('c'),
+                    6 => KeyCode::Char('b'),
                     _ => KeyCode::Esc,
                 };
                 self.handle_key(key(code), tx);

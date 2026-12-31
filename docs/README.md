@@ -17,7 +17,9 @@
 - [Docker](modules/docker.md)
 - [HTTP 客户端](modules/http.md) · [HTTP 客户端进阶指南](http-guide.md)
 - [Git](modules/git.md)
+- [GitHub](modules/github.md)
 - [Utils 常用工具](modules/utils.md)
+- [SSH 远程连接](modules/ssh.md)
 
 ## 截图
 

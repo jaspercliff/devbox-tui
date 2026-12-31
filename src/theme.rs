@@ -228,3 +228,29 @@ pub fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
         height: h,
     }
 }
+
+/// Bottom-right rect clamped to the screen, leaving margins on the right and bottom.
+pub fn bottom_right_rect(
+    area: Rect,
+    width: u16,
+    height: u16,
+    margin_right: u16,
+    margin_bottom: u16,
+) -> Rect {
+    let max_width = area.width.saturating_sub(margin_right.saturating_add(1));
+    let max_height = area.height.saturating_sub(margin_bottom.saturating_add(1));
+    let w = width.min(max_width);
+    let h = height.min(max_height);
+    Rect {
+        x: area
+            .right()
+            .saturating_sub(w.saturating_add(margin_right))
+            .max(area.x),
+        y: area
+            .bottom()
+            .saturating_sub(h.saturating_add(margin_bottom))
+            .max(area.y),
+        width: w,
+        height: h,
+    }
+}

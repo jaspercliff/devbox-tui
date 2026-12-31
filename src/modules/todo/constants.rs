@@ -4,12 +4,19 @@
 /// Prefix that keeps repository entries distinct from user collections in
 /// session snapshots (which store `SidebarEntry::key()`).
 pub const REPO_ENTRY_KEY_PREFIX: &str = "repo:";
+pub const REPO_SUB_ENTRY_KEY_PREFIX: &str = "repo-sub:";
 pub const SIDEBAR_ALL_KEY: &str = "All";
 pub const SIDEBAR_ARCHIVE_KEY: &str = "Archive";
 pub const SIDEBAR_ARCHIVE_LABEL: &str = "归档";
 pub const SIDEBAR_REPO_GROUP_LABEL: &str = " Git 仓库 ";
 pub const SIDEBAR_REPO_ICON: &str = "⑂";
+/// Disclosure arrow on a repository row whose sub-collections are expanded.
+pub const SIDEBAR_REPO_EXPANDED_ICON: &str = "▾";
+/// Disclosure arrow on a repository row whose sub-collections are collapsed.
+pub const SIDEBAR_REPO_COLLAPSED_ICON: &str = "▸";
+pub const SIDEBAR_SUB_INDENT: &str = "  ";
 pub const SIDEBAR_SEPARATOR_CHAR: char = '─';
+pub const SIDEBAR_DROP_MARKER: &str = "↕";
 pub const REPO_COLLECTION_EMPTY_TITLE: &str = " ✦ 这个仓库集合还是空的";
 pub const REPO_COLLECTION_EMPTY_HINT: &str = "   按 n 在「";
 pub const REPO_COLLECTION_EMPTY_HINT_END: &str = "」中新建待办";
@@ -19,7 +26,7 @@ pub const MSG_REPO_COLLECTION_CONFLICT: &str = "该名称已被仓库集合占�
 // ── Keyboard / command surface ─────────────────────────────────────────────
 pub const KEY_BRANCH: char = 'b';
 pub const KEY_BRANCH_DIALOG: char = 'B';
-pub const KEY_BRANCH_LABEL: &str = "Space b/B";
+pub const KEY_BRANCH_LABEL: &str = "b/B";
 pub const KEY_BRANCH_DESC: &str = "生成Git分支名";
 pub const CMD_BRANCH: &str = "branch";
 pub const CMD_GIT_BRANCH: &str = "gitbranch";
@@ -129,7 +136,7 @@ pub const MSG_BRANCH_NO_REPO: &str = "当前不是 Git 仓库，仅生成分支�
 pub const MSG_BRANCH_EMPTY: &str = "请输入英文分支名";
 pub const MSG_BRANCH_INVALID: &str = "分支名不合法（不能含空格、~^:?*[\\、..、// 或以 .lock 结尾）";
 pub const MSG_BRANCH_ASCII_ONLY: &str = "分支名只能包含英文字母、数字、-、_、/";
-pub const MSG_BRANCH_INPUT_HINT: &str = "（按 Space B 可调整前缀 / 名称）";
+pub const MSG_BRANCH_INPUT_HINT: &str = "（按 B 可调整前缀 / 名称）";
 pub const MSG_COPY_FAILED: &str = "复制分支名到剪贴板失败";
 pub const MSG_SEPARATOR: &str = " · ";
 
@@ -175,7 +182,7 @@ pub const MSG_NO_UNDO: &str = "没有可撤销的操作";
 pub const MSG_UNDO_DONE: &str = "已撤销上一步操作";
 pub const MSG_NO_TARGET: &str = "当前列表没有待办";
 pub const MSG_MULTI_SELECTED_PREFIX: &str = "已选择 ";
-pub const MSG_MULTI_SELECTED_SUFFIX: &str = " 项（Space 批量操作 · Esc 取消）";
+pub const MSG_MULTI_SELECTED_SUFFIX: &str = " 项（直接按键批量操作 · Esc 取消）";
 pub const MSG_MULTI_CLEARED: &str = "已取消多选";
 pub const MSG_BATCH_REMINDER_PREFIX: &str = "已为 ";
 pub const MSG_BATCH_REMINDER_SUFFIX: &str = " 项待办设置提醒";
@@ -189,22 +196,37 @@ pub const CMD_REPEAT: &str = "repeat";
 pub const KEY_MULTI: char = 'v';
 pub const KEY_NEW_TODO: char = 'n';
 pub const KEY_NEW_COLLECTION: char = 'N';
-pub const LEADER_MOVE: char = 'm';
-pub const LEADER_PRIORITY: char = 'p';
-pub const LEADER_DUE: char = 'D';
-pub const LEADER_DETAIL: char = 'd';
-pub const LEADER_NOTES: char = 'n';
-pub const LEADER_SUBTASKS: char = 's';
-pub const LEADER_SNOOZE: char = 'z';
-pub const LEADER_TASK_REPEAT: char = 'q';
-pub const LEADER_FROM_BRANCH: char = 'f';
-pub const LEADER_IMPORT: char = 'i';
-pub const LEADER_REMINDERS: char = 'w';
-pub const LEADER_SELECT_ALL_COLUMN: char = 'V';
-pub const LEADER_COLLAPSE_SUBTASKS: char = 'F';
-pub const LEADER_PROMOTE_SUBTASK: char = 'P';
-pub const LEADER_SUBTASK_UP: char = 'J';
-pub const LEADER_SUBTASK_DOWN: char = 'K';
+pub const KEY_RENAME: char = 'r';
+pub const KEY_MOVE_LEFT: char = 'H';
+pub const KEY_MOVE_RIGHT: char = 'L';
+/// Also moves the focused subtask up while a subtask row is selected.
+pub const KEY_MOVE_UP: char = 'K';
+/// Also moves the focused subtask down while a subtask row is selected.
+pub const KEY_MOVE_DOWN: char = 'J';
+pub const KEY_ARCHIVE_SELECTED: char = 'a';
+pub const KEY_ARCHIVE_ALL_DONE: char = 'A';
+pub const KEY_REMINDER: char = 'R';
+pub const KEY_REMINDER_REPEAT: char = 'C';
+pub const KEY_SNOOZE: char = 'z';
+pub const KEY_TAGS: char = 't';
+pub const KEY_TAG_FILTER: char = 'T';
+pub const KEY_EXPORT: char = 'e';
+pub const KEY_IMPORT: char = 'I';
+pub const KEY_REMINDERS: char = 'w';
+pub const KEY_SELECT_ALL_COLUMN: char = 'S';
+pub const KEY_SORT: char = 'O';
+pub const KEY_COLLAPSE_SUBTASKS: char = 'F';
+pub const KEY_PROMOTE_SUBTASK: char = 'P';
+pub const KEY_ARCHIVE_VIEW: char = 'V';
+pub const KEY_MOVE_COLLECTION: char = 'm';
+pub const KEY_PRIORITY: char = 'p';
+pub const KEY_DUE: char = 'D';
+pub const KEY_DETAIL: char = 'd';
+pub const KEY_NOTES: char = 'N';
+pub const KEY_SUBTASKS: char = 's';
+pub const KEY_TASK_REPEAT: char = 'Q';
+pub const KEY_FROM_BRANCH: char = 'f';
+pub const KEY_CLEAR_ARCHIVE: char = 'c';
 
 // ── Commands ──────────────────────────────────────────────────────────────
 pub const CMD_MOVE: &str = "move";
@@ -279,7 +301,7 @@ pub const SUBTASK_NEW_TITLE: &str = " ☑ 新建子任务 ";
 pub const SUBTASK_EDIT_TITLE: &str = " ☑ 编辑子任务 ";
 pub const SUBTASK_PLACEHOLDER: &str = "输入子任务标题...";
 pub const SUBTASK_EMPTY: &str = "还没有子任务，按 a 添加";
-pub const SUBTASK_HINT: &str = " j/k 选择 · Enter/Space 勾选 · a 追加 · o 后插 · J/K 排序 · i 编辑 · x 删除 · P 提升 · y 复制 · Esc 返回";
+pub const SUBTASK_HINT: &str = " j/k 选择 · Enter/Space 勾选 · a 追加 · o 后插 · J/K 排序 · r 编辑 · x 删除 · P 提升 · y 复制 · Esc 返回";
 pub const SUBTASK_INPUT_HINT: &str = " Enter 保存 · Esc 返回子任务";
 pub const MSG_SUBTASK_ADDED: &str = "已添加子任务";
 pub const MSG_SUBTASK_UPDATED: &str = "已更新子任务";
@@ -325,7 +347,6 @@ pub const CMD_CCOLOR: &str = "ccolor";
 pub const CMD_TAGRENAME: &str = "tagrename";
 pub const CMD_TAGMERGE: &str = "tagmerge";
 pub const CMD_TAGDEL: &str = "tagdel";
-pub const LEADER_SORT: char = 'O';
 pub const SORT_MANUAL: &str = "manual";
 pub const SORT_PRIORITY: &str = "priority";
 pub const SORT_DUE: &str = "due";
@@ -334,8 +355,7 @@ pub const SORT_MANUAL_LABEL: &str = "手动";
 pub const SORT_PRIORITY_LABEL: &str = "优先级";
 pub const SORT_DUE_LABEL: &str = "截止日期";
 pub const SORT_CREATED_LABEL: &str = "创建时间";
-pub const MSG_SORT_READ_ONLY: &str =
-    "排序视图只读，按 Space O 或 :sort manual 切回手动排序后可拖拽";
+pub const MSG_SORT_READ_ONLY: &str = "排序视图只读，按 O 或 :sort manual 切回手动排序后可拖拽";
 pub const MSG_SORT_CHANGED_PREFIX: &str = "排序视图：";
 pub const MSG_SORT_CHANGED_SUFFIX: &str = "（只读）";
 pub const MSG_CLEAR_VALUE: &str = "clear";
@@ -565,8 +585,7 @@ pub const MSG_READ_ONLY: &str = "当前为只读模式（数据由更新版本�
 pub const STATUS_READ_ONLY_SUFFIX: &str = " · 只读";
 pub const READONLY_SAFE_CHARS: &[char] = &['j', 'k', 'h', 'l', 'g', 'G', 'q', '/', '?'];
 pub const MSG_AUTO_ARCHIVE_PREFIX: &str = "已自动归档 ";
-pub const MSG_AUTO_ARCHIVE_SUFFIX: &str = " 项完成超过 ";
-pub const MSG_AUTO_ARCHIVE_DAYS_SUFFIX: &str = " 天的待办";
+pub const MSG_AUTO_ARCHIVE_SUFFIX: &str = " 项已完成的待办";
 pub const MSG_REMINDER_PREFIX: &str = "⏰ 提醒";
 pub const MSG_REMINDER_MULTI_PREFIX: &str = "⏰ ";
 pub const MSG_REMINDER_MULTI_SUFFIX: &str = " 项待办到提醒时间";
@@ -634,6 +653,8 @@ pub const MSG_COLLECTION_RENAMED_PREFIX: &str = "集合已重命名为 '";
 pub const MSG_COLLECTION_DELETED_PREFIX: &str = "已删除集合 '";
 pub const MSG_COLLECTION_DELETED_MOVED_MID: &str = "'，";
 pub const MSG_COLLECTION_DELETED_MOVED_SUFFIX: &str = " 项待办移到 All（u 撤销）";
+pub const MSG_COLLECTION_MOVED_PREFIX: &str = "已移动集合 '";
+pub const MSG_COLLECTION_MOVED_SUFFIX: &str = "'（u 撤销）";
 pub const MSG_BATCH_SELECT_ARCHIVED_DENIED: &str = "归档待办不支持批量选择";
 pub const MSG_NO_ITEMS_IN_COLUMN: &str = "当前列没有待办";
 pub const MSG_ALREADY_EDGE_COLUMN: &str = "已经在最左 / 最右列";
@@ -724,12 +745,13 @@ pub const UI_EMPTY_COLLECTION_TITLE: &str = " ✦ 这个集合还是空的";
 pub const UI_EMPTY_COLLECTION_HINT_PREFIX: &str = "   按 n 在「";
 pub const UI_EMPTY_COLLECTION_HINT_SUFFIX: &str = "」中新建待办";
 pub const UI_EMPTY_ARCHIVE_TITLE: &str = " ✦ 归档是空的";
-pub const UI_EMPTY_ARCHIVE_HINT: &str = "   完成超过 7 天的待办会自动归档到这里";
+pub const UI_EMPTY_ARCHIVE_HINT: &str = "   每周一 00:00 自动归档已完成的待办";
 pub const UI_NEW_TODO_TITLE: &str = " ✎ 新建待办 ";
 pub const UI_NEW_TODO_PLACEHOLDER: &str = "输入待办标题...";
 pub const UI_EDIT_TODO_TITLE: &str = " ✎ 编辑待办 ";
 pub const UI_EDIT_TODO_PLACEHOLDER: &str = "输入新的标题...";
 pub const UI_NEW_COLLECTION_TITLE: &str = " ✎ 新建集合 ";
+pub const UI_NEW_SUB_COLLECTION_TITLE: &str = " ✎ 新建子集合 ";
 pub const UI_NEW_COLLECTION_PLACEHOLDER: &str = "输入集合名称...";
 pub const UI_RENAME_COLLECTION_TITLE: &str = " ✎ 重命名集合 ";
 pub const UI_RENAME_COLLECTION_PLACEHOLDER: &str = "输入新的集合名称...";
@@ -778,50 +800,54 @@ pub const UI_IMPORT_BUTTON: &str = " 导入     ";
 // ── In-app keybinding help ────────────────────────────────────────────────
 pub const KEYBINDINGS_SIDEBAR: &[(&str, &str)] = &[
     ("j/k gg/G", "选集合"),
-    ("Enter/l", "进入列表"),
+    ("Enter/l", "进入列表/折叠仓库子集合"),
     ("/", "搜索过滤"),
     ("n", "新建待办"),
-    ("N", "新建集合"),
-    ("i", "重命名集合"),
+    ("N", "新建集合/子集合"),
+    ("r", "重命名集合"),
     ("x", "删除集合"),
+    ("拖拽", "调整集合顺序"),
     ("u", "撤销"),
     (KEY_BRANCH_LABEL, KEY_BRANCH_DESC),
-    ("Space e/i/T/v", "导出/导入/标签过滤/归档视图"),
+    ("e/I/T/V", "导出/导入/标签过滤/归档视图"),
+    ("w", "提醒列表"),
 ];
 pub const KEYBINDINGS_ARCHIVE: &[(&str, &str)] = &[
     ("j/k gg/G", "移动"),
     ("i/Enter/u", "恢复"),
     ("x", "删除"),
-    ("Space c", "清空归档"),
-    ("Space v", "返回 All"),
+    ("c", "清空归档"),
+    ("F/O", "时间/集合筛选"),
+    ("V", "返回 All"),
     ("/", "搜索过滤"),
     ("n", "新建"),
-    ("Space T", "标签过滤"),
-    ("Space e/i", "导出/导入MD"),
-    ("Space w", "提醒列表"),
-    ("Space O", "排序视图（切回手动）"),
+    ("t/T", "编辑标签/标签过滤"),
+    ("e/I", "导出/导入MD"),
+    ("w", "提醒列表"),
+    ("d", "详情"),
     ("Tab/h", "集合"),
     (KEY_BRANCH_LABEL, KEY_BRANCH_DESC),
 ];
 pub const KEYBINDINGS_BOARD: &[(&str, &str)] = &[
     ("j/k gg/G h/l", "移动/切列"),
-    ("Space hjkl", "换列/排序"),
-    ("v / Shift+↑↓ / Space V", "多选/连选/选中当前列"),
+    ("H/L", "移到左/右列"),
+    ("J/K", "上下移动/排序"),
+    ("v / Shift+↑↓ / S", "多选/连选/选中当前列"),
     ("/", "搜索过滤"),
     ("n", "新建"),
-    ("i/Enter", "编辑"),
+    ("r/Enter", "编辑"),
     ("x", "删除"),
     ("u", "撤销"),
-    ("Space a/A", "归档/全部归档"),
-    ("Space r/R/z", "提醒/重复/稍后"),
-    ("Space w", "提醒列表"),
-    ("Space t/T", "编辑标签/标签过滤"),
-    ("Space m p D", "移动/优先级/截止"),
-    ("Space d n s q", "详情/备注/子任务/任务重复"),
-    ("Space F/P/J/K", "折叠/提升/上移/下移子任务"),
-    ("Space O", "排序视图（只读）"),
-    ("Space e/i f", "导出/导入/分支建待办"),
-    ("Space v", "归档视图"),
+    ("a/A", "归档/全部归档"),
+    ("R/C/z", "提醒/重复提醒/稍后"),
+    ("w", "提醒列表"),
+    ("t/T", "编辑标签/标签过滤"),
+    ("m/p/D", "移动/优先级/截止"),
+    ("d/N/s/Q", "详情/备注/子任务/任务重复"),
+    ("F/P", "折叠/提升子任务"),
+    ("O", "排序视图（只读）"),
+    ("e/I/f", "导出/导入/分支建待办"),
     (KEY_BRANCH_LABEL, KEY_BRANCH_DESC),
+    ("V", "归档视图"),
     ("Tab", "集合"),
 ];

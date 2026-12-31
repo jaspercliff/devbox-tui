@@ -4,7 +4,12 @@ use crate::modules::{
         VolumeItem,
     },
     git::client::GitSnapshot,
+    github::client::{
+        GhContributionCalendar, GhError, GhIssue, GhIssueDetail, GhPr, GhPrDetail, GhRepo, GhRun,
+        GhRunDetail,
+    },
     http::client::HttpResponseData,
+    ssh::{PortForward, SshOutput, TransferEntry, TransferProgress, TransferSide},
     utils::tools::PortProcess,
 };
 
@@ -16,6 +21,10 @@ pub enum Action {
     Notify {
         message: String,
         is_error: bool,
+    },
+    /// Native CLI command that is about to run (shown as a bottom-right preview).
+    CliCommand {
+        command: String,
     },
     ExecShell {
         container_id: String,
@@ -34,8 +43,59 @@ pub enum Action {
     Docker(DockerAction),
     Http(HttpAction),
     Git(GitAction),
+    GitHub(GitHubAction),
     Todo(TodoAction),
     Utils(UtilsAction),
+    Ssh(SshAction),
+}
+
+#[derive(Debug, Clone)]
+pub enum SshAction {
+    CommandFinished(Result<SshOutput, String>),
+    ForwardStarted {
+        forward: PortForward,
+    },
+    ForwardStartFailed {
+        message: String,
+    },
+    ForwardEnded {
+        id: u64,
+        message: String,
+    },
+    /// Remote `pwd` resolved when opening the file transfer dialog.
+    TransferOpened {
+        alias: String,
+        result: Result<String, String>,
+    },
+    /// Directory listing for one side of the file transfer dialog.
+    TransferDirLoaded {
+        seq: u64,
+        side: TransferSide,
+        result: Result<Vec<TransferEntry>, String>,
+    },
+    /// Streaming byte progress for an active upload/download.
+    TransferProgress {
+        transfer_id: u64,
+        progress: TransferProgress,
+    },
+    /// Final status of an upload/download.
+    TransferFinished {
+        transfer_id: u64,
+        result: Result<String, String>,
+    },
+    /// Raw PTY bytes from the embedded SSH terminal.
+    TerminalOutput {
+        session_id: u64,
+        alias: String,
+        bytes: Vec<u8>,
+    },
+    /// The embedded SSH process has exited.
+    TerminalExited {
+        session_id: u64,
+        alias: String,
+        message: String,
+        is_error: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +122,7 @@ pub enum GitAction {
         result: Result<crate::modules::git::client::CommitDetail, String>,
     },
     OperationFinished(Result<String, String>),
+    RemoteOperationFinished(Result<String, String>),
     HunkDiffLoaded {
         path: String,
         staged: bool,
@@ -112,6 +173,16 @@ pub enum GitAction {
     /// Plain-text AI result for the explain / review / PR viewer.
     AiTextGenerated {
         seq: u64,
+        result: Result<String, String>,
+    },
+    /// Result of removing a worktree (surfaced as a reason modal on failure).
+    WorktreeRemoveFinished {
+        path: String,
+        result: Result<String, String>,
+    },
+    /// Result of deleting a local branch (translated error surface as a modal).
+    BranchDeleteFinished {
+        branch: String,
         result: Result<String, String>,
     },
     /// Blame info for the inline blame bar in the Files diff view.
@@ -207,5 +278,56 @@ pub enum DockerAction {
     ConnectionChanged {
         name: String,
         result: Result<crate::modules::docker::client::DockerClient, String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum GitHubAction {
+    /// gh availability, auth state and repository resolution completed.
+    BootstrapLoaded {
+        seq: u64,
+        result: Result<GhRepo, GhError>,
+    },
+    PullsLoaded {
+        seq: u64,
+        result: Result<Vec<GhPr>, GhError>,
+    },
+    IssuesLoaded {
+        seq: u64,
+        result: Result<Vec<GhIssue>, GhError>,
+    },
+    RunsLoaded {
+        seq: u64,
+        result: Result<Vec<GhRun>, GhError>,
+    },
+    ContributionsLoaded {
+        seq: u64,
+        year: i32,
+        result: Result<GhContributionCalendar, GhError>,
+    },
+    PullDetailLoaded {
+        seq: u64,
+        number: u64,
+        result: Result<GhPrDetail, GhError>,
+    },
+    IssueDetailLoaded {
+        seq: u64,
+        number: u64,
+        result: Result<GhIssueDetail, GhError>,
+    },
+    RunDetailLoaded {
+        seq: u64,
+        run_id: u64,
+        result: Result<GhRunDetail, GhError>,
+    },
+    RunLogsLoaded {
+        seq: u64,
+        run_id: u64,
+        result: Result<String, GhError>,
+    },
+    OperationFinished {
+        result: Result<String, GhError>,
+        refresh: bool,
+        refresh_git: bool,
     },
 }

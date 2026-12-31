@@ -24,7 +24,7 @@ impl TodoModule {
         );
     }
 
-    /// Cycle `Manual → Priority → Due → Created → Manual` (`Space O`).
+    /// Cycle `Manual → Priority → Due → Created → Manual` (`O`).
     pub(crate) fn cycle_board_sort(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         let next = self.board_sort.next();
         self.set_board_sort(next, tx);
@@ -49,6 +49,23 @@ impl TodoModule {
     pub(crate) fn collection_exists(&self, name: &str) -> bool {
         self.store.collections.iter().any(|c| c == name)
             || self.store.repo_collections.iter().any(|c| c == name)
+            || self.sub_collection_exists(name)
+    }
+
+    /// True when `name` is a sub-collection nested under some repository.
+    pub(crate) fn sub_collection_exists(&self, name: &str) -> bool {
+        self.store
+            .repo_sub_collections
+            .values()
+            .any(|names| names.iter().any(|n| n == name))
+    }
+
+    /// Repository collection `name` is nested under, if it is a sub-collection.
+    pub(crate) fn sub_collection_repo(&self, name: &str) -> Option<&str> {
+        self.store
+            .repo_sub_collections
+            .iter()
+            .find_map(|(repo, names)| names.iter().any(|n| n == name).then_some(repo.as_str()))
     }
 
     /// Set or clear the sidebar icon of a collection (`:cicon <name> <icon>`).

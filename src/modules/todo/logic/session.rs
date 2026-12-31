@@ -12,8 +12,8 @@ impl TodoModule {
         // Link the active Git repository to a dedicated Todo collection.
         module.ensure_repo_collection();
         module.refresh_current_branch();
-        // Archive anything that finished more than a week ago while the app was closed.
-        module.auto_archive_stale(None);
+        // Catch up on the weekly archive if Monday 00:00 passed while the app was closed.
+        module.auto_archive_weekly(None);
         // Deliver reminders that came due while the app was closed.
         module.check_reminders(None);
         module
@@ -93,10 +93,11 @@ impl TodoModule {
             selected_subtask: None,
             board_scroll_col: TodoColumn::Todo,
             board_scroll_offset: 0,
-            space_pending: false,
             pending_g: false,
             filter: String::new(),
             tag_filter: None,
+            archive_time_filter: ArchiveTimeFilter::default(),
+            archive_collection_filter: None,
             drag: None,
             last_area: Rect::default(),
             modal: TodoModal::None,
@@ -111,7 +112,10 @@ impl TodoModule {
             multi_selected: Vec::new(),
             multi_anchor: None,
             collapsed_todos: Vec::new(),
+            collapsed_repos: Default::default(),
             subtask_drag: None,
+            collection_drag: None,
+            sidebar_hit_rows: Vec::new(),
             repo_collection: None,
             current_branch: None,
             last_branch_check: Instant::now(),

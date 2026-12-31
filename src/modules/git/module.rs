@@ -2,13 +2,14 @@ use super::*;
 use crate::modules::git::{
     ai::AiViewKind,
     client::{
-        BranchKind, LogScope, ResetMode, abort_cherry_pick, abort_merge, abort_rebase,
-        abort_revert, add_to_gitignore, add_worktree, apply_hunk_patch, apply_stash,
-        apply_stash_file, checkout_branch, checkout_ours, checkout_remote_tracking,
-        checkout_revision, checkout_tag, checkout_theirs, cherry_pick, commit, commit_and_push,
-        commit_with, compare_with_current, continue_cherry_pick, continue_rebase, continue_revert,
-        create_branch, create_branch_at, create_tag, delete_branch, delete_remote_branch,
-        delete_tag, diff_with_working_tree, discard_file, drop_stash, fetch, fetch_repos,
+        BranchKind, LogRefSide, LogScope, ResetMode, abort_cherry_pick, abort_merge, abort_rebase,
+        abort_revert, accept_conflict_both, add_to_gitignore, add_worktree, apply_hunk_patch,
+        apply_stash, apply_stash_file, auth_failure_details, checkout_branch, checkout_ours,
+        checkout_remote_tracking, checkout_revision, checkout_tag, checkout_theirs, cherry_pick,
+        commit, commit_and_push, commit_with, compare_with_current, continue_cherry_pick,
+        continue_merge, continue_rebase, continue_revert, create_branch, create_branch_at,
+        create_tag, delete_branch, delete_branch_force, delete_remote_branch, delete_tag,
+        diff_with_working_tree, discard_file, drop_stash, fetch, fetch_repos, is_conflict_error,
         load_blame, load_hunk_diff, load_rebase_todo, mark_resolved, merge_ref, pop_stash, pull,
         pull_repos, push, push_force_lease, push_set_upstream, push_stash, rebase_onto,
         remove_worktree, rename_branch, reset_to, revert, revert_hunk_patch,
@@ -22,6 +23,7 @@ use crate::modules::git::{
 use crate::{
     action::{Action, GitAction},
     modules::Module,
+    modules::utils::tools::copy_error_to_clipboard,
     theme::VimMode,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
@@ -60,7 +62,12 @@ impl Module for GitModule {
             GitInputMode::ConfirmDiscard { .. }
             | GitInputMode::ConfirmDropStash { .. }
             | GitInputMode::ConflictMenu { .. }
+            | GitInputMode::NewChoiceMenu
             | GitInputMode::ConfirmRemoveWorktree { .. }
+            | GitInputMode::ConfirmRemoveWorktreeAndDeleteBranch { .. }
+            | GitInputMode::WorktreeError { .. }
+            | GitInputMode::BranchError { .. }
+            | GitInputMode::AuthError { .. }
             | GitInputMode::InteractiveRebase { .. }
             | GitInputMode::ResetMenu { .. }
             | GitInputMode::ConfirmUndoCommit
@@ -141,7 +148,7 @@ impl Module for GitModule {
                 }
                 Some("remove") if parts.len() >= 2 => {
                     let path = parts[1].to_string();
-                    self.spawn_op(tx, async move { remove_worktree(&path).await });
+                    self.spawn_remove_worktree(tx, path);
                     return true;
                 }
                 Some(path) if !parts.contains(&"switch") && !parts.contains(&"remove") => {
@@ -213,11 +220,11 @@ impl Module for GitModule {
                 true
             }
             "pull" => {
-                self.spawn_op(tx, pull());
+                self.start_remote_op(tx, GitRemoteOp::Pull, pull());
                 true
             }
             "push" => {
-                self.spawn_op(tx, push());
+                self.start_remote_op(tx, GitRemoteOp::Push, push());
                 true
             }
             "graph" | "g" => {
@@ -292,6 +299,13 @@ impl Module for GitModule {
 
     fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
         if self.handle_modal_key(key, tx) {
+            return;
+        }
+        if !self.is_repo
+            && key.code == KeyCode::Char('y')
+            && let Some(reason) = self.repo_error.clone()
+        {
+            copy_error_to_clipboard(&reason, tx);
             return;
         }
         // Inline commit message editor (Files view): all keys are text input
@@ -487,7 +501,8 @@ impl Module for GitModule {
             KeyCode::Char('3') => self.switch_sub_tab(GitSubTab::Log, tx),
             KeyCode::Char('4') => self.switch_sub_tab(GitSubTab::Stashes, tx),
             KeyCode::Char('5') => self.switch_sub_tab(GitSubTab::Worktrees, tx),
-            KeyCode::Char('v') if self.sub_tab == GitSubTab::Log => self.toggle_log_mode(tx),
+            KeyCode::Char('v') if self.sub_tab == GitSubTab::Log => self.toggle_log_ref_side(tx),
+            KeyCode::Char('m') if self.sub_tab == GitSubTab::Log => self.toggle_log_mode(tx),
             KeyCode::Char('[') => self.switch_sub_tab(self.sub_tab.prev(), tx),
             KeyCode::Char(']') => self.switch_sub_tab(self.sub_tab.next(), tx),
             KeyCode::Char('j') | KeyCode::Down => self.scroll_detail_or_selection(1, tx),
@@ -505,21 +520,17 @@ impl Module for GitModule {
             KeyCode::Char('p') => {
                 if self.sub_tab == GitSubTab::Worktrees {
                     let repos = self.registered_repos.clone();
-                    self.spawn_op(tx, async move { pull_repos(&repos).await });
+                    self.start_remote_op(
+                        tx,
+                        GitRemoteOp::Pull,
+                        async move { pull_repos(&repos).await },
+                    );
                 } else {
-                    let _ = tx.send(Action::Notify {
-                        message: MSG_PULLING.to_string(),
-                        is_error: false,
-                    });
-                    self.spawn_op(tx, pull());
+                    self.start_remote_op(tx, GitRemoteOp::Pull, pull());
                 }
             }
             KeyCode::Char('P') => {
-                let _ = tx.send(Action::Notify {
-                    message: MSG_PUSHING.to_string(),
-                    is_error: false,
-                });
-                self.spawn_op(tx, push());
+                self.start_remote_op(tx, GitRemoteOp::Push, push());
             }
             KeyCode::Char('r') => self.refresh(tx),
             KeyCode::Char('C') => self.resolve_conflict(tx),
@@ -575,7 +586,7 @@ impl Module for GitModule {
             KeyCode::Char('i') if self.sub_tab == GitSubTab::Branches => {
                 self.rebase_onto_selected_branch(tx);
             }
-            KeyCode::Char('M') if self.sub_tab == GitSubTab::Branches => {
+            KeyCode::Char('m') if self.sub_tab == GitSubTab::Branches => {
                 self.merge_selected_branch(tx);
             }
             KeyCode::Char('t') if matches!(self.sub_tab, GitSubTab::Branches | GitSubTab::Log) => {
@@ -644,11 +655,9 @@ impl Module for GitModule {
                     self.spawn_op(tx, async move { checkout_revision(&hash).await });
                 }
             }
-            KeyCode::Char('o') if self.sub_tab == GitSubTab::Branches => {
+            KeyCode::Char('n') if self.sub_tab == GitSubTab::Branches => {
                 self.cancel_ai();
-                self.input_mode = GitInputMode::NewBranchPrompt {
-                    buffer: String::new(),
-                };
+                self.input_mode = GitInputMode::NewChoiceMenu;
             }
             KeyCode::Char('o') if self.sub_tab == GitSubTab::Log => {
                 if let Some(hash) = self.selected_commit_hash() {
@@ -705,6 +714,12 @@ impl Module for GitModule {
         }
     }
 
+    fn on_tick(&mut self) {
+        if self.remote_busy.is_some() {
+            self.spinner_frame = (self.spinner_frame + 1) % GIT_SPINNER_FRAMES.len();
+        }
+    }
+
     fn update(&mut self, action: &Action, tx: &mpsc::UnboundedSender<Action>) {
         let Action::Git(g_action) = action else {
             return;
@@ -716,6 +731,7 @@ impl Module for GitModule {
             }
             GitAction::SnapshotLoaded(Err(err)) => {
                 self.is_repo = false;
+                self.pending_conflict_merge = false;
                 self.repo_error = Some(err.clone());
             }
             GitAction::DetailLoaded(Ok(text)) => {
@@ -815,47 +831,43 @@ impl Module for GitModule {
                     is_error: true,
                 });
             }
-            GitAction::OperationFinished(Ok(msg)) => {
-                if self.pending_commit_clear {
-                    self.pending_commit_clear = false;
-                    self.commit_message.clear();
-                    self.commit_history_idx = None;
-                    self.amend = false;
-                    if self.focus == GitFocus::Message {
-                        self.focus = GitFocus::List;
-                    }
-                    if !msg.contains(MSG_PUSHED) {
-                        self.refresh(tx);
-                        let _ = tx.send(Action::Notify {
-                            message: format!("{msg}{MSG_COMMIT_PUSH_HINT}"),
-                            is_error: false,
-                        });
-                        return;
-                    }
-                }
-                let _ = tx.send(Action::Notify {
-                    message: msg.clone(),
-                    is_error: false,
-                });
-                self.refresh(tx);
+            GitAction::OperationFinished(result) => {
+                self.handle_operation_result(result.clone(), tx);
             }
-            GitAction::OperationFinished(Err(err)) => {
-                self.pending_commit_clear = false;
-                if err.contains(PUSH_NO_UPSTREAM_MARKER) || err.contains(ERR_NO_UPSTREAM_TEXT) {
-                    self.input_mode = GitInputMode::ConfirmSetUpstream {
-                        branch: self.branch.clone(),
+            GitAction::RemoteOperationFinished(result) => {
+                self.remote_busy = None;
+                self.handle_operation_result(result.clone(), tx);
+            }
+            GitAction::WorktreeRemoveFinished { path, result } => match result {
+                Ok(msg) => {
+                    let _ = tx.send(Action::Notify {
+                        message: msg.clone(),
+                        is_error: false,
+                    });
+                    self.refresh(tx);
+                }
+                Err(reason) => {
+                    self.input_mode = GitInputMode::WorktreeError {
+                        path: path.clone(),
+                        reason: reason.clone(),
                     };
-                    return;
                 }
-                if PUSH_REJECTED_MARKERS.iter().any(|m| err.contains(m)) {
-                    self.input_mode = GitInputMode::ConfirmForcePush;
-                    return;
+            },
+            GitAction::BranchDeleteFinished { branch, result } => match result {
+                Ok(msg) => {
+                    let _ = tx.send(Action::Notify {
+                        message: msg.clone(),
+                        is_error: false,
+                    });
+                    self.refresh(tx);
                 }
-                let _ = tx.send(Action::Notify {
-                    message: err.clone(),
-                    is_error: true,
-                });
-            }
+                Err(reason) => {
+                    self.input_mode = GitInputMode::BranchError {
+                        branch: branch.clone(),
+                        reason: reason.clone(),
+                    };
+                }
+            },
             GitAction::RefreshRequested => {
                 self.refresh(tx);
             }
@@ -1045,6 +1057,14 @@ impl Module for GitModule {
         match mouse.kind {
             MouseEventKind::ScrollUp if over_log_files => self.move_commit_file(-1),
             MouseEventKind::ScrollDown if over_log_files => self.move_commit_file(1),
+            MouseEventKind::ScrollLeft if over_log_files => {
+                self.scroll_commit_files_horizontal(-(CMP_HSCROLL_MOUSE_STEP as isize));
+                return;
+            }
+            MouseEventKind::ScrollRight if over_log_files => {
+                self.scroll_commit_files_horizontal(CMP_HSCROLL_MOUSE_STEP as isize);
+                return;
+            }
             _ => {}
         }
         if over_log_files {
@@ -1145,6 +1165,79 @@ fn send_open_editor(
 }
 
 impl GitModule {
+    /// Handle any completed background operation, including stop of spinner.
+    fn handle_operation_result(
+        &mut self,
+        result: Result<String, String>,
+        tx: &mpsc::UnboundedSender<Action>,
+    ) {
+        match result {
+            Ok(msg) => {
+                if self.pending_commit_clear {
+                    self.pending_commit_clear = false;
+                    self.commit_message.clear();
+                    self.commit_history_idx = None;
+                    self.amend = false;
+                    if self.focus == GitFocus::Message {
+                        self.focus = GitFocus::List;
+                    }
+                    if !msg.contains(MSG_PUSHED) {
+                        self.refresh(tx);
+                        let _ = tx.send(Action::Notify {
+                            message: format!("{msg}{MSG_COMMIT_PUSH_HINT}"),
+                            is_error: false,
+                        });
+                        return;
+                    }
+                }
+                let _ = tx.send(Action::Notify {
+                    message: msg,
+                    is_error: false,
+                });
+                self.refresh(tx);
+            }
+            Err(err) => {
+                self.pending_commit_clear = false;
+                if is_conflict_error(&err) {
+                    self.pending_conflict_merge = true;
+                    let _ = tx.send(Action::Notify {
+                        message: MSG_CONFLICT_OPEN_MERGE_VIEW.to_string(),
+                        is_error: true,
+                    });
+                    self.refresh(tx);
+                    return;
+                }
+                if err == MSG_MERGE_CONFLICTS_REMAIN {
+                    self.pending_conflict_merge = true;
+                    let _ = tx.send(Action::Notify {
+                        message: err,
+                        is_error: true,
+                    });
+                    self.refresh(tx);
+                    return;
+                }
+                if let Some((subject, reason)) = auth_failure_details(&err) {
+                    self.input_mode = GitInputMode::AuthError { subject, reason };
+                    return;
+                }
+                if err.contains(PUSH_NO_UPSTREAM_MARKER) || err.contains(ERR_NO_UPSTREAM_TEXT) {
+                    self.input_mode = GitInputMode::ConfirmSetUpstream {
+                        branch: self.branch.clone(),
+                    };
+                    return;
+                }
+                if PUSH_REJECTED_MARKERS.iter().any(|m| err.contains(m)) {
+                    self.input_mode = GitInputMode::ConfirmForcePush;
+                    return;
+                }
+                let _ = tx.send(Action::Notify {
+                    message: err,
+                    is_error: true,
+                });
+            }
+        }
+    }
+
     /// Tab cycle: on the Files view List → Detail → commit Message → List;
     /// on other views List ↔ Detail.
     fn cycle_focus(&mut self) {
@@ -1233,6 +1326,55 @@ impl GitModule {
 
     /// Validate and launch a commit for `message` (shared by the inline box
     /// and the commit prompt modal). Honors `amend` and optional push.
+    fn spawn_remove_worktree(&self, tx: &mpsc::UnboundedSender<Action>, path: String) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let result = remove_worktree(&path).await;
+            let _ = tx.send(Action::Git(GitAction::WorktreeRemoveFinished {
+                path,
+                result,
+            }));
+        });
+    }
+
+    /// Remove the worktree first, then force-delete the branch that was checked
+    /// out in it (`branch -D`, since commits may not be merged yet).
+    fn spawn_remove_worktree_and_delete_branch(
+        &self,
+        tx: &mpsc::UnboundedSender<Action>,
+        path: String,
+        branch: String,
+    ) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            match remove_worktree(&path).await {
+                Err(reason) => {
+                    let _ = tx.send(Action::Git(GitAction::WorktreeRemoveFinished {
+                        path,
+                        result: Err(reason),
+                    }));
+                }
+                Ok(msg) => {
+                    let _ = tx.send(Action::Git(GitAction::WorktreeRemoveFinished {
+                        path,
+                        result: Ok(msg),
+                    }));
+                    let result = delete_branch_force(&branch).await;
+                    let _ = tx.send(Action::Git(GitAction::BranchDeleteFinished {
+                        branch,
+                        result,
+                    }));
+                }
+            }
+        });
+    }
+
     fn run_commit(&mut self, tx: &mpsc::UnboundedSender<Action>, message: &str, push_after: bool) {
         let message = message.trim().to_string();
         if message.is_empty() {
@@ -1246,7 +1388,9 @@ impl GitModule {
         self.pending_commit_clear = true;
         let amend = self.amend;
         if push_after {
-            self.spawn_op(tx, async move { commit_and_push(&message, amend).await });
+            self.start_remote_op(tx, GitRemoteOp::Push, async move {
+                commit_and_push(&message, amend).await
+            });
         } else {
             self.spawn_op(tx, async move { commit_with(&message, amend).await });
         }
@@ -1262,18 +1406,22 @@ impl GitModule {
         match self.sub_tab {
             GitSubTab::Files => {
                 if let Some(path) = self.selected_dir() {
-                    match self.dir_all_staged(&path) {
-                        Some(all_staged) => {
-                            self.spawn_op(
-                                tx,
-                                async move { toggle_stage_dir(&path, all_staged).await },
-                            );
-                        }
-                        None => {
-                            let _ = tx.send(Action::Notify {
-                                message: ERR_DIR_HAS_CONFLICTS.to_string(),
-                                is_error: true,
-                            });
+                    if self.selected_row_in_staged_section() {
+                        self.spawn_op(tx, async move { toggle_stage_dir(&path, true).await });
+                    } else {
+                        match self.dir_all_staged(&path) {
+                            Some(_) => {
+                                self.spawn_op(
+                                    tx,
+                                    async move { toggle_stage_dir(&path, false).await },
+                                );
+                            }
+                            None => {
+                                let _ = tx.send(Action::Notify {
+                                    message: ERR_DIR_HAS_CONFLICTS.to_string(),
+                                    is_error: true,
+                                });
+                            }
                         }
                     }
                 } else if let Some(item) = self.selected_file() {
@@ -1354,17 +1502,7 @@ impl GitModule {
                     });
                     return;
                 }
-                match b.kind {
-                    BranchKind::Local => {
-                        self.spawn_op(tx, async move { delete_branch(&b.name).await });
-                    }
-                    BranchKind::Remote => {
-                        self.spawn_op(tx, async move { delete_remote_branch(&b.name).await });
-                    }
-                    BranchKind::Tag => {
-                        self.spawn_op(tx, async move { delete_tag(&b.name).await });
-                    }
-                }
+                self.start_delete_branch(tx, b.name, b.kind);
             }
             GitSubTab::Stashes => {
                 if let Some(s) = self.selected_stash() {
@@ -1372,10 +1510,26 @@ impl GitModule {
                 }
             }
             GitSubTab::Worktrees => {
-                if let Some(w) = self.selected_worktree()
-                    && !w.is_current
-                {
-                    self.input_mode = GitInputMode::ConfirmRemoveWorktree { path: w.path };
+                if let Some(w) = self.selected_worktree() {
+                    if w.is_current {
+                        self.input_mode = GitInputMode::WorktreeError {
+                            path: w.path,
+                            reason: MSG_WORKTREE_REMOVE_CURRENT_REASON.to_string(),
+                        };
+                    } else if w.is_main {
+                        self.input_mode = GitInputMode::WorktreeError {
+                            path: w.path,
+                            reason: MSG_WORKTREE_REMOVE_MAIN_REASON.to_string(),
+                        };
+                    } else {
+                        let branch = w.attached_branch().map(str::to_string);
+                        let unmerged = w.unmerged;
+                        self.input_mode = GitInputMode::ConfirmRemoveWorktree {
+                            path: w.path,
+                            branch,
+                            unmerged,
+                        };
+                    }
                 }
             }
             GitSubTab::Log => {}
@@ -1589,7 +1743,8 @@ impl GitModule {
     }
 
     /// Keyboard navigation over the selected commit's changed files in the Log
-    /// detail pane; `f` scopes the Log to the history of the selected file.
+    /// detail pane; `f` scopes the Log to the history of the selected file and
+    /// `h` / `l` (or `Alt+←` / `Alt+→`) horizontally scroll the changed-files list.
     fn handle_log_detail_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) -> bool {
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
@@ -1598,6 +1753,28 @@ impl GitModule {
             }
             KeyCode::Char('k') | KeyCode::Up => {
                 self.move_commit_file(-1);
+                true
+            }
+            KeyCode::Char('h') => {
+                self.scroll_commit_files_horizontal(-(CMP_HSCROLL_STEP as isize));
+                true
+            }
+            KeyCode::Char('l') => {
+                self.scroll_commit_files_horizontal(CMP_HSCROLL_STEP as isize);
+                true
+            }
+            KeyCode::Left | KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => {
+                let step = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                    CMP_HSCROLL_PAGE_STEP
+                } else {
+                    CMP_HSCROLL_STEP
+                };
+                let delta = if key.code == KeyCode::Right {
+                    step as isize
+                } else {
+                    -(step as isize)
+                };
+                self.scroll_commit_files_horizontal(delta);
                 true
             }
             KeyCode::Char('e') => {
@@ -1621,6 +1798,7 @@ impl GitModule {
                     .map(|f| f.path.clone());
                 if let Some(path) = path {
                     self.log_scope = LogScope::FileHistory(path.clone());
+                    self.log_ref_side = LogRefSide::Local;
                     self.log_limit = LOG_LIMIT_DEFAULT;
                     self.log_mode = GitLogMode::List;
                     self.switch_sub_tab(GitSubTab::Log, tx);
@@ -1693,6 +1871,27 @@ impl GitModule {
                     if let Some(name) = outcome {
                         self.spawn_op(tx, async move { create_branch(&name).await });
                     }
+                }
+                true
+            }
+            GitInputMode::NewChoiceMenu => {
+                match key.code {
+                    KeyCode::Char('b') | KeyCode::Char('B') => {
+                        self.cancel_ai();
+                        self.input_mode = GitInputMode::NewBranchPrompt {
+                            buffer: String::new(),
+                        };
+                    }
+                    KeyCode::Char('w') | KeyCode::Char('W') => {
+                        self.cancel_ai();
+                        self.input_mode = GitInputMode::NewWorktreePrompt {
+                            buffer: String::new(),
+                        };
+                    }
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q') => {
+                        self.input_mode = GitInputMode::Normal;
+                    }
+                    _ => {}
                 }
                 true
             }
@@ -1844,7 +2043,9 @@ impl GitModule {
                 match key.code {
                     KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                         self.input_mode = GitInputMode::Normal;
-                        self.spawn_op(tx, async { push_force_lease().await });
+                        self.start_remote_op(tx, GitRemoteOp::Push, async {
+                            push_force_lease().await
+                        });
                     }
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                         self.input_mode = GitInputMode::Normal;
@@ -1858,7 +2059,9 @@ impl GitModule {
                 match key.code {
                     KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                         self.input_mode = GitInputMode::Normal;
-                        self.spawn_op(tx, async move { push_set_upstream(&branch).await });
+                        self.start_remote_op(tx, GitRemoteOp::Push, async move {
+                            push_set_upstream(&branch).await
+                        });
                     }
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                         self.input_mode = GitInputMode::Normal;
@@ -1901,10 +2104,29 @@ impl GitModule {
                         let lines: Vec<String> =
                             buffer.split('\n').map(|l| l.to_string()).collect();
                         self.input_mode = GitInputMode::Normal;
-                        self.spawn_op(
-                            tx,
-                            async move { write_conflict_result(&path, &lines).await },
-                        );
+                        if self.conflict_sides.is_some() {
+                            let remaining = {
+                                let sides = self.conflict_sides.as_mut().expect("checked above");
+                                sides.result = lines;
+                                parse_conflict_hunks(&sides.result)
+                            };
+                            self.conflict_hunk = if remaining.is_empty() {
+                                0
+                            } else {
+                                self.conflict_hunk.min(remaining.len() - 1)
+                            };
+                            self.invalidate_compare_cache();
+                            self.recalc_detail_pages();
+                            let _ = tx.send(Action::Notify {
+                                message: MSG_CONFLICT_EDIT_UPDATED.to_string(),
+                                is_error: false,
+                            });
+                        } else {
+                            self.spawn_op(
+                                tx,
+                                async move { write_conflict_result(&path, &lines).await },
+                            );
+                        }
                     }
                     KeyCode::Esc => {
                         self.input_mode = GitInputMode::Normal;
@@ -1947,14 +2169,48 @@ impl GitModule {
                 }
                 true
             }
-            GitInputMode::ConfirmRemoveWorktree { path } => {
+            GitInputMode::ConfirmRemoveWorktree { path, branch, .. } => {
                 let path = path.clone();
+                let branch = branch.clone();
                 match key.code {
                     KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                         self.input_mode = GitInputMode::Normal;
-                        self.spawn_op(tx, async move { remove_worktree(&path).await });
+                        self.spawn_remove_worktree(tx, path);
+                    }
+                    KeyCode::Char('d') if branch.is_some() => {
+                        self.input_mode = GitInputMode::Normal;
+                        if let Some(branch) = branch {
+                            self.spawn_remove_worktree_and_delete_branch(tx, path, branch);
+                        }
                     }
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                        self.input_mode = GitInputMode::Normal;
+                    }
+                    _ => {}
+                }
+                true
+            }
+            GitInputMode::ConfirmRemoveWorktreeAndDeleteBranch { path, branch, .. } => {
+                let path = path.clone();
+                let branch = branch.clone();
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                        self.input_mode = GitInputMode::Normal;
+                        self.spawn_remove_worktree_and_delete_branch(tx, path, branch);
+                    }
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                        self.input_mode = GitInputMode::Normal;
+                    }
+                    _ => {}
+                }
+                true
+            }
+            GitInputMode::WorktreeError { reason, .. }
+            | GitInputMode::BranchError { reason, .. }
+            | GitInputMode::AuthError { reason, .. } => {
+                match key.code {
+                    KeyCode::Char('y') => copy_error_to_clipboard(reason, tx),
+                    KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char(' ') => {
                         self.input_mode = GitInputMode::Normal;
                     }
                     _ => {}
@@ -1971,6 +2227,10 @@ impl GitModule {
                     KeyCode::Char('t') | KeyCode::Char('T') | KeyCode::Char('2') => {
                         self.input_mode = GitInputMode::Normal;
                         self.spawn_op(tx, async move { checkout_theirs(&path).await });
+                    }
+                    KeyCode::Char('b') | KeyCode::Char('B') => {
+                        self.input_mode = GitInputMode::Normal;
+                        self.spawn_op(tx, async move { accept_conflict_both(&path).await });
                     }
                     KeyCode::Char('m') | KeyCode::Char('M') | KeyCode::Char('3') => {
                         self.input_mode = GitInputMode::Normal;
@@ -1998,11 +2258,14 @@ impl GitModule {
                     }
                     KeyCode::Char('c') | KeyCode::Char('C') => {
                         self.input_mode = GitInputMode::Normal;
+                        let merge = self.merge_in_progress;
                         let cherry = self.cherry_pick_in_progress;
                         let revert = self.revert_in_progress;
                         let rebase = self.rebase_in_progress;
                         self.spawn_op(tx, async move {
-                            if cherry {
+                            if merge {
+                                continue_merge().await
+                            } else if cherry {
                                 continue_cherry_pick().await
                             } else if revert {
                                 continue_revert().await
@@ -2111,6 +2374,7 @@ impl GitModule {
 
     fn clear_log_scope(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         self.log_scope = LogScope::All;
+        self.log_ref_side = LogRefSide::Local;
         self.log_filter.clear();
         self.log_limit = LOG_LIMIT_DEFAULT;
         self.log_mode = GitLogMode::Graph;
@@ -2161,15 +2425,49 @@ impl GitModule {
             });
             return;
         }
-        match b.kind {
+        self.start_delete_branch(tx, b.name, b.kind);
+    }
+
+    /// Delete a branch, tag or remote branch, blocking local branches that are
+    /// checked out in another worktree with an explanatory modal instead of
+    /// letting `git branch -d` fail with raw stderr.
+    fn start_delete_branch(
+        &mut self,
+        tx: &mpsc::UnboundedSender<Action>,
+        name: String,
+        kind: BranchKind,
+    ) {
+        match kind {
             BranchKind::Local => {
-                self.spawn_op(tx, async move { delete_branch(&b.name).await });
+                if let Some(w) = self
+                    .worktrees
+                    .iter()
+                    .find(|w| !w.is_bare && !w.is_current && w.branch.as_str() == name)
+                {
+                    self.input_mode = GitInputMode::ConfirmRemoveWorktreeAndDeleteBranch {
+                        path: w.path.clone(),
+                        branch: name,
+                        unmerged: w.unmerged,
+                    };
+                    return;
+                }
+                if tokio::runtime::Handle::try_current().is_err() {
+                    return;
+                }
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let result = delete_branch(&name).await;
+                    let _ = tx.send(Action::Git(GitAction::BranchDeleteFinished {
+                        branch: name,
+                        result,
+                    }));
+                });
             }
             BranchKind::Remote => {
-                self.spawn_op(tx, async move { delete_remote_branch(&b.name).await });
+                self.spawn_op(tx, async move { delete_remote_branch(&name).await });
             }
             BranchKind::Tag => {
-                self.spawn_op(tx, async move { delete_tag(&b.name).await });
+                self.spawn_op(tx, async move { delete_tag(&name).await });
             }
         }
     }
@@ -2264,7 +2562,26 @@ impl GitModule {
         });
     }
 
+    fn toggle_log_ref_side(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        self.log_ref_side = self.log_ref_side.toggled();
+        // Local/Remote applies to the all-branches scope; leave branch / user
+        // / reflog / file scopes so the toggled side is actually visible.
+        self.log_scope = LogScope::All;
+        self.log_limit = LOG_LIMIT_DEFAULT;
+        self.reload_log(tx);
+        let message = if self.log_ref_side.is_remote() {
+            MSG_LOG_REMOTE_ON
+        } else {
+            MSG_LOG_REMOTE_OFF
+        };
+        let _ = tx.send(Action::Notify {
+            message: message.to_string(),
+            is_error: false,
+        });
+    }
+
     fn toggle_log_user_scope(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        self.log_ref_side = LogRefSide::Local;
         if matches!(self.log_scope, LogScope::CurrentUser) {
             self.log_scope = LogScope::All;
             self.log_mode = GitLogMode::Graph;
@@ -2285,6 +2602,7 @@ impl GitModule {
     }
 
     fn toggle_log_branch_scope(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        self.log_ref_side = LogRefSide::Local;
         if matches!(self.log_scope, LogScope::CurrentBranch) {
             self.log_scope = LogScope::All;
             self.log_mode = GitLogMode::Graph;
@@ -2305,6 +2623,7 @@ impl GitModule {
     }
 
     fn toggle_log_reflog_scope(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        self.log_ref_side = LogRefSide::Local;
         if matches!(self.log_scope, LogScope::Reflog) {
             self.log_scope = LogScope::All;
             self.log_mode = GitLogMode::Graph;
@@ -2347,6 +2666,16 @@ impl GitModule {
                 message: ERR_BRANCH_IS_CURRENT.to_string(),
                 is_error: true,
             });
+            return;
+        }
+        if self.merge_in_progress && self.conflicted_count() > 0 {
+            let _ = tx.send(Action::Notify {
+                message: MSG_MERGE_CONFLICTS_REMAIN.to_string(),
+                is_error: true,
+            });
+            if self.focus_first_conflict() {
+                self.load_selected_detail(tx);
+            }
             return;
         }
         self.spawn_op(tx, async move { merge_ref(&b.name).await });
@@ -2418,8 +2747,10 @@ impl GitModule {
         }
     }
 
-    /// Conflict result keys: `[` / `]` pick a hunk, `o`/`t`/`b` resolve it,
-    /// `e` opens the full Result text for direct editing.
+    /// Conflict result keys: `[` / `]` pick a hunk, `h`/`l`/`b` take the left
+    /// (ours) / right (theirs) / both sides into the middle Final Result pane,
+    /// `e` edits the full Result text, and `Enter` applies (writes + stages) the
+    /// Final Result once every conflict hunk has been resolved.
     fn handle_conflict_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) -> bool {
         let Some(sides) = &self.conflict_sides else {
             return false;
@@ -2444,10 +2775,14 @@ impl GitModule {
                 }
                 true
             }
-            KeyCode::Char('o') | KeyCode::Char('t') | KeyCode::Char('b') => {
+            KeyCode::Char('h')
+            | KeyCode::Char('o')
+            | KeyCode::Char('l')
+            | KeyCode::Char('t')
+            | KeyCode::Char('b') => {
                 let choice = match key.code {
-                    KeyCode::Char('o') => ConflictChoice::Ours,
-                    KeyCode::Char('t') => ConflictChoice::Theirs,
+                    KeyCode::Char('h') | KeyCode::Char('o') => ConflictChoice::Ours,
+                    KeyCode::Char('l') | KeyCode::Char('t') => ConflictChoice::Theirs,
                     _ => ConflictChoice::Both,
                 };
                 let Some(hunk) = hunks.get(self.conflict_hunk) else {
@@ -2458,11 +2793,36 @@ impl GitModule {
                     return true;
                 };
                 let resolved = resolve_hunk_lines(&lines, hunk, choice);
+                let remaining = parse_conflict_hunks(&resolved);
+                let has_remaining = !remaining.is_empty();
+                if let Some(sides) = &mut self.conflict_sides {
+                    sides.result = resolved;
+                }
+                self.conflict_hunk = if has_remaining {
+                    self.conflict_hunk.min(remaining.len() - 1)
+                } else {
+                    0
+                };
+                self.invalidate_compare_cache();
+                self.recalc_detail_pages();
+                true
+            }
+            KeyCode::Enter => {
+                if !hunks.is_empty() {
+                    let _ = tx.send(Action::Notify {
+                        message: MSG_CONFLICT_UNRESOLVED
+                            .replace(PH_HUNKS, &hunks.len().to_string()),
+                        is_error: true,
+                    });
+                    return true;
+                }
                 self.conflict_sides = None;
                 self.conflict_hunk = 0;
+                self.invalidate_compare_cache();
+                self.recalc_detail_pages();
                 self.spawn_op(
                     tx,
-                    async move { write_conflict_result(&path, &resolved).await },
+                    async move { write_conflict_result(&path, &lines).await },
                 );
                 true
             }

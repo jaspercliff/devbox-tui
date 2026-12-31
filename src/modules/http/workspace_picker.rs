@@ -483,7 +483,9 @@ mod tests {
         assert_eq!(picker.filtered.len(), 2);
 
         // Fuzzy subsequence matching ranks Beta above Alpha even though both
-        // full paths contain `b` then `t` as an ordered subsequence.
+        // full paths contain `b` then `t` as an ordered subsequence. Use
+        // deterministic keys so temp-path characters cannot affect the score.
+        picker.keys = vec!["alpha".to_string(), "beta".to_string()];
         picker.query = "bt".to_string();
         picker.recompute();
         assert!(!picker.filtered.is_empty());

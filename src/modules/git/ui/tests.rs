@@ -2,10 +2,13 @@ use ratatui::{Terminal, backend::TestBackend};
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::modules::git::client::{GitCommitItem, GitStatusItem};
+use crate::action::Action;
+use crate::modules::Module;
+use crate::modules::git::client::{GitCommitItem, GitStatusItem, LogRefSide};
 use crate::modules::git::compare::ConflictSides;
 use crate::modules::git::constants::*;
-use crate::modules::git::state::{GitLogMode, GitModule, GitSubTab};
+use crate::modules::git::state::{GitInputMode, GitLogMode, GitModule, GitSubTab};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 const SAMPLE_DIFF: &str = "\
 diff --git a/src/main.rs b/src/main.rs
@@ -22,8 +25,12 @@ const FILE_MAIN: &str = "src/main.rs";
 const FILE_LIB: &str = "src/lib/a.rs";
 const FILE_ROOT: &str = "README.md";
 const DIR_SRC: &str = "src/";
+const LONG_COMMIT_PATH: &str = "src/very/long/path/to/hotfix.txt";
+const LONG_COMMIT_PATH_TAIL: &str = "hotfix.txt";
 const COMMIT_HASH: &str = "abc1234";
 const COMMIT_SUBJECT: &str = "initial commit";
+const SECOND_COMMIT_HASH: &str = "def5678";
+const SECOND_COMMIT_SUBJECT: &str = "second commit";
 const COMMIT_AUTHOR: &str = "jasper";
 const COMMIT_DATE: &str = "today";
 const OURS_LINE: &str = "ours line";
@@ -36,7 +43,16 @@ const BRANCH_TITLE: &str = "Branches";
 const LONG_CODE_PREFIX: &str = "const VERY_LONG_PREFIX = ";
 const LONG_CODE_SUFFIX: &str = " ; // trailing content beyond the pane";
 const TERM_WIDTH: u16 = 160;
+const SINGLE_LINE_LOG_TERM_WIDTH: u16 = 240;
 const TERM_HEIGHT: u16 = 40;
+const TABBED_CODE_LINE: &str = "\tif data.spec.name ~= \"markdown-preview\" then";
+const TABBED_OLD_LINE: &str = "old\tline";
+const ESCAPED_CODE_LINE: &str = "a\x1b[31mb";
+const EXPANDED_TABBED_CODE: &str = "    if data.spec.name";
+const EXPANDED_TABBED_OLD: &str = "old line";
+const SANITIZED_ESCAPED_CODE: &str = "a [31mb";
+const TABBED_RESULT_LINE: &str = "\tresult line";
+const EXPANDED_RESULT_LINE: &str = "    result line";
 
 fn demo_module() -> GitModule {
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -60,12 +76,21 @@ fn demo_module() -> GitModule {
         },
     ];
     module.rebuild_file_rows();
-    module.file_state.select(Some(0));
+    let first_file = module
+        .file_rows
+        .iter()
+        .position(|row| row.file_index().is_some())
+        .unwrap_or(0);
+    module.file_state.select(Some(first_file));
     module
 }
 
 fn render_lines(module: &mut GitModule) -> Vec<String> {
-    let mut terminal = Terminal::new(TestBackend::new(TERM_WIDTH, TERM_HEIGHT)).unwrap();
+    render_lines_with_width(module, TERM_WIDTH)
+}
+
+fn render_lines_with_width(module: &mut GitModule, width: u16) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, TERM_HEIGHT)).unwrap();
     terminal
         .draw(|frame| render_git(module, frame, frame.area()))
         .unwrap();
@@ -119,6 +144,187 @@ async fn test_render_conflict_three_columns() {
     assert!(text.contains(OURS_LINE));
     assert!(text.contains(THEIRS_LINE));
     assert!(text.contains(CMP_CONFLICT_MARK_OURS));
+}
+
+#[tokio::test]
+async fn test_render_compare_expands_tabs_and_strips_control_chars() {
+    let mut module = demo_module();
+    let diff =
+        format!("@@ -1 +1 @@\n-{TABBED_OLD_LINE}\n+{TABBED_CODE_LINE}\n+{ESCAPED_CODE_LINE}\n");
+    module.set_detail_text(diff);
+    let text = render_lines(&mut module).join("\n");
+    assert!(!text.contains(CMP_TAB_CHAR));
+    assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
+    assert!(text.contains(EXPANDED_TABBED_CODE));
+    assert!(text.contains(EXPANDED_TABBED_OLD));
+    assert!(text.contains(SANITIZED_ESCAPED_CODE));
+}
+
+#[tokio::test]
+async fn test_render_conflict_sanitizes_tabs_without_mutating_sides() {
+    let mut module = demo_module();
+    module.conflict_sides = Some(ConflictSides {
+        path: FILE_MAIN.to_string(),
+        ours: vec![OURS_LINE.to_string()],
+        result: vec![TABBED_RESULT_LINE.to_string()],
+        theirs: vec![THEIRS_LINE.to_string()],
+    });
+    module.recalc_detail_pages();
+    let text = render_lines(&mut module).join("\n");
+    assert!(!text.contains(CMP_TAB_CHAR));
+    assert!(text.contains(EXPANDED_RESULT_LINE));
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result[0],
+        TABBED_RESULT_LINE
+    );
+}
+
+#[tokio::test]
+async fn test_render_worktree_error_modal_shows_reason() {
+    let mut module = demo_module();
+    module.input_mode = GitInputMode::WorktreeError {
+        path: "/tmp/wt".to_string(),
+        reason: MSG_WORKTREE_REMOVE_CURRENT_REASON.to_string(),
+    };
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(TITLE_WORKTREE_REMOVE_BLOCKED.trim()));
+    assert!(text.contains("/tmp/wt"));
+    assert!(text.contains(MSG_WORKTREE_REMOVE_CURRENT_REASON));
+    assert!(text.contains(LABEL_WORKTREE_REMOVE_CLOSE.trim()));
+}
+
+#[tokio::test]
+async fn test_render_worktrees_marks_unmerged_branch() {
+    use crate::modules::git::worktree::WorktreeItem;
+    let mut module = demo_module();
+    module.sub_tab = GitSubTab::Worktrees;
+    module.worktrees = vec![WorktreeItem {
+        path: "/tmp/wt".to_string(),
+        head: COMMIT_HASH.to_string(),
+        branch: "feature".to_string(),
+        is_current: false,
+        is_main: false,
+        is_bare: false,
+        unmerged: true,
+    }];
+    module.worktree_state.select(Some(0));
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains("feature"));
+    assert!(text.contains(LABEL_WORKTREE_UNMERGED.trim()));
+}
+
+#[tokio::test]
+async fn test_render_remove_worktree_modal_offers_branch_delete() {
+    let mut module = demo_module();
+    module.input_mode = GitInputMode::ConfirmRemoveWorktree {
+        path: "/tmp/wt".to_string(),
+        branch: Some("feature".to_string()),
+        unmerged: true,
+    };
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(TITLE_REMOVE_WORKTREE.trim()));
+    assert!(text.contains("/tmp/wt"));
+    assert!(text.contains("feature"));
+    assert!(text.contains("also delete branch"));
+    assert!(
+        text.contains(
+            MSG_WORKTREE_BRANCH_UNMERGED
+                .replace(PH_BRANCH, "feature")
+                .as_str()
+        )
+    );
+}
+
+#[tokio::test]
+async fn test_render_remove_worktree_and_branch_modal() {
+    let mut module = demo_module();
+    module.input_mode = GitInputMode::ConfirmRemoveWorktreeAndDeleteBranch {
+        path: "/tmp/wt".to_string(),
+        branch: "feature".to_string(),
+        unmerged: true,
+    };
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(TITLE_REMOVE_WORKTREE_AND_BRANCH.trim()));
+    assert!(text.contains("feature"));
+    assert!(text.contains("/tmp/wt"));
+    assert!(text.contains(LABEL_REMOVE_AND_DELETE_CONFIRM.trim()));
+    assert!(
+        text.contains(
+            MSG_WORKTREE_BRANCH_UNMERGED
+                .replace(PH_BRANCH, "feature")
+                .as_str()
+        )
+    );
+}
+
+#[tokio::test]
+async fn test_render_branch_error_modal_shows_reason() {
+    let mut module = demo_module();
+    module.input_mode = GitInputMode::BranchError {
+        branch: "git-lab-hotfix-branch".to_string(),
+        reason: crate::modules::git::client::branch_used_by_worktree_reason(
+            "/Users/jasper/code/git-lab-hotfix",
+        ),
+    };
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(TITLE_BRANCH_DELETE_BLOCKED.trim()));
+    assert!(text.contains("git-lab-hotfix-branch"));
+    assert!(text.contains("checked out in the worktree"));
+    assert!(text.contains(LABEL_WORKTREE_REMOVE_CLOSE.trim()));
+}
+
+#[tokio::test]
+async fn test_render_header_spinner_beside_branch() {
+    use crate::modules::git::state::GitRemoteOp;
+
+    let mut module = demo_module();
+    module.branch = "feature-spin".to_string();
+    module.remote_busy = Some(GitRemoteOp::Push);
+    module.spinner_frame = 0;
+    let header = render_lines(&mut module)
+        .into_iter()
+        .find(|l| l.contains("feature-spin"))
+        .expect("header line missing");
+    let branch_at = header.find("feature-spin").unwrap();
+    let spinner_at = header
+        .find(GIT_SPINNER_FRAMES[0])
+        .expect("spinner frame should follow the branch");
+    assert!(spinner_at > branch_at, "spinner should sit right of branch");
+
+    module.spinner_frame = 1;
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(GIT_SPINNER_FRAMES[1]));
+    assert!(!text.contains(GIT_SPINNER_FRAMES[0]));
+
+    module.remote_busy = None;
+    let text = render_lines(&mut module).join("\n");
+    assert!(!GIT_SPINNER_FRAMES.iter().any(|f| text.contains(f)));
+}
+
+#[tokio::test]
+async fn test_render_auth_error_modal_shows_remote_and_hint() {
+    let raw = "fatal: could not read Username for 'https://gitlab.com': terminal prompts disabled";
+    let (subject, reason) =
+        crate::modules::git::client::auth_failure_details(raw).expect("auth failure");
+    let mut module = demo_module();
+    module.input_mode = GitInputMode::AuthError { subject, reason };
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(TITLE_GIT_AUTH_FAILED.trim()));
+    assert!(text.contains("https://gitlab.com"));
+    assert!(text.contains("No saved Git credentials"));
+    assert!(text.contains(LABEL_WORKTREE_REMOVE_CLOSE.trim()));
+}
+
+#[tokio::test]
+async fn test_render_new_choice_menu_offers_branch_and_worktree() {
+    let mut module = demo_module();
+    module.sub_tab = GitSubTab::Branches;
+    module.input_mode = GitInputMode::NewChoiceMenu;
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(TITLE_NEW_CHOICE.trim()));
+    assert!(text.contains(LABEL_NEW_CHOICE_BRANCH));
+    assert!(text.contains(LABEL_NEW_CHOICE_WORKTREE));
+    assert!(text.contains(NEW_CHOICE_HINT.trim()));
 }
 
 #[tokio::test]
@@ -230,11 +436,57 @@ async fn test_render_log_detail_lists_commit_files_and_shows_selected_diff() {
 }
 
 #[tokio::test]
+async fn test_render_commit_files_pane_is_narrow_and_scrolls_horizontally() {
+    use crate::modules::git::client::CommitFileItem;
+    let mut module = demo_module();
+    module.sub_tab = GitSubTab::Log;
+    module.extra_sub_tab = GitSubTab::Log;
+    module.log_mode = GitLogMode::List;
+    module.commits = vec![GitCommitItem {
+        hash: COMMIT_HASH.to_string(),
+        author: COMMIT_AUTHOR.to_string(),
+        date: COMMIT_DATE.to_string(),
+        subject: COMMIT_SUBJECT.to_string(),
+    }];
+    module.commit_state.select(Some(0));
+    module.commit_files = vec![CommitFileItem {
+        path: LONG_COMMIT_PATH.to_string(),
+        status: COMMIT_STATUS_MODIFIED,
+        patch: SAMPLE_DIFF.to_string(),
+    }];
+    module.commit_file_state.select(Some(0));
+    module.set_detail_text(SAMPLE_DIFF.to_string());
+
+    let text = render_lines(&mut module).join("\n");
+    assert!(
+        !text.contains(LONG_COMMIT_PATH_TAIL),
+        "long path should be clipped in the narrow pane:\n{text}"
+    );
+    let max = module.max_commit_files_hscroll();
+    assert!(max > 0, "long path should be horizontally scrollable");
+    assert!(text.contains(CMP_HSCROLL_ARROW_RIGHT));
+
+    module.scroll_commit_files_horizontal(max as isize);
+    let scrolled = render_lines(&mut module).join("\n");
+    assert!(
+        scrolled.contains(LONG_COMMIT_PATH_TAIL),
+        "tail should appear after scrolling:\n{scrolled}"
+    );
+}
+
+#[tokio::test]
 async fn test_render_directory_grouped_files() {
     let mut module = demo_module();
     module.restore_tree(true, vec![]);
-    module.file_state.select(Some(0));
+    let first_file = module
+        .file_rows
+        .iter()
+        .position(|row| row.file_index().is_some())
+        .unwrap_or(0);
+    module.file_state.select(Some(first_file));
     let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(LABEL_UNSTAGED_CHANGES));
+    assert!(text.contains(LABEL_STAGED_CHANGES));
     assert!(text.contains(TREE_DIR_EXPANDED));
     assert!(text.contains(DIR_SRC));
     assert!(text.contains(TREE_MODE_GROUPED));
@@ -284,6 +536,44 @@ async fn test_render_stacked_sidebar_and_wide_compare() {
         lines[compare_at + 1]
     );
     assert!(lines[compare_at + 1].contains(CMP_TITLE_AFTER));
+}
+
+#[tokio::test]
+async fn test_render_log_does_not_widen_sidebar() {
+    let sidebar_width = |lines: &[String]| -> usize {
+        let row = lines
+            .iter()
+            .find(|l| l.contains(LABEL_CHANGED_FILES))
+            .expect("sidebar title row missing");
+        row.chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '╭')
+            .nth(1)
+            .map(|(idx, _)| idx)
+            .expect("sidebar boundary missing")
+    };
+
+    let mut module = demo_module();
+    module.set_detail_text(SAMPLE_DIFF.to_string());
+    module.sub_tab = GitSubTab::Files;
+    module.extra_sub_tab = GitSubTab::Log;
+    let files_sidebar = sidebar_width(&render_lines(&mut module));
+
+    module.sub_tab = GitSubTab::Log;
+    module.log_mode = GitLogMode::List;
+    module.commits = vec![GitCommitItem {
+        hash: COMMIT_HASH.to_string(),
+        author: COMMIT_AUTHOR.to_string(),
+        date: COMMIT_DATE.to_string(),
+        subject: COMMIT_SUBJECT.to_string(),
+    }];
+    module.commit_state.select(Some(0));
+    let log_sidebar = sidebar_width(&render_lines(&mut module));
+
+    assert_eq!(
+        files_sidebar, log_sidebar,
+        "switching to Log must keep the sidebar width unchanged"
+    );
 }
 
 #[tokio::test]
@@ -580,4 +870,251 @@ async fn test_render_viewer_modal_and_conflict_edit_modal() {
     let text = render_lines(&mut module).join("\n");
     assert!(text.contains(TITLE_CONFLICT_EDIT.trim()));
     assert!(text.contains(OURS_LINE));
+}
+
+#[tokio::test]
+async fn test_render_log_title_shows_local_remote_hint() {
+    use crate::modules::git::graph::GraphRow;
+
+    let mut module = demo_module();
+    module.sub_tab = GitSubTab::Log;
+    module.extra_sub_tab = GitSubTab::Log;
+    module.log_mode = GitLogMode::Graph;
+    module.graph = vec![GraphRow {
+        graph: "*".to_string(),
+        hash: COMMIT_HASH.to_string(),
+        refs: "(HEAD -> main)".to_string(),
+        author: COMMIT_AUTHOR.to_string(),
+        date: COMMIT_DATE.to_string(),
+        subject: COMMIT_SUBJECT.to_string(),
+    }];
+    module.graph_state.select(Some(0));
+
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(LOG_REF_HINT_LOCAL.trim()));
+
+    module.log_ref_side = LogRefSide::Remote;
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(LOG_REF_HINT_REMOTE.trim()));
+}
+
+#[tokio::test]
+async fn test_render_log_list_rows_are_single_line() {
+    let mut module = demo_module();
+    module.sub_tab = GitSubTab::Log;
+    module.extra_sub_tab = GitSubTab::Log;
+    module.log_mode = GitLogMode::List;
+    module.commits = vec![
+        GitCommitItem {
+            hash: COMMIT_HASH.to_string(),
+            author: COMMIT_AUTHOR.to_string(),
+            date: COMMIT_DATE.to_string(),
+            subject: COMMIT_SUBJECT.to_string(),
+        },
+        GitCommitItem {
+            hash: SECOND_COMMIT_HASH.to_string(),
+            author: COMMIT_AUTHOR.to_string(),
+            date: COMMIT_DATE.to_string(),
+            subject: SECOND_COMMIT_SUBJECT.to_string(),
+        },
+    ];
+    module.commit_state.select(Some(0));
+    let lines = render_lines_with_width(&mut module, SINGLE_LINE_LOG_TERM_WIDTH);
+    let second_at = lines
+        .iter()
+        .position(|l| l.contains(SECOND_COMMIT_SUBJECT))
+        .expect("second commit row missing");
+    assert!(second_at > 0, "second commit has no preceding row");
+    let first_row = &lines[second_at - 1];
+    assert!(
+        first_row.contains(COMMIT_HASH)
+            && first_row.contains(COMMIT_SUBJECT)
+            && first_row.contains(COMMIT_AUTHOR)
+            && first_row.contains(COMMIT_DATE),
+        "commit row should be one line with hash, subject, author and date:\n{first_row}"
+    );
+}
+
+#[tokio::test]
+async fn test_render_long_remote_branches_keep_unique_tail_visible() {
+    use crate::modules::git::client::{BranchKind, GitBranchItem};
+
+    let mut module = demo_module();
+    let branch = |name: &str| GitBranchItem {
+        name: name.to_string(),
+        is_current: false,
+        kind: BranchKind::Remote,
+        upstream: String::new(),
+        ahead: 0,
+        behind: 0,
+        gone: false,
+    };
+    module.sub_tab = GitSubTab::Branches;
+    module.branches = vec![
+        branch("github/dependabot/github_actions/actions/checkout-5"),
+        branch("github/dependabot/github_actions/actions/setup-node-5"),
+    ];
+    module.rebuild_branch_rows();
+
+    let text = render_lines(&mut module).join("\n");
+    assert!(
+        text.contains(TRUNCATION_ELLIPSIS),
+        "missing ellipsis:\n{text}"
+    );
+    assert!(text.contains("checkout-5"), "unique tail hidden:\n{text}");
+    assert!(text.contains("setup-node-5"), "unique tail hidden:\n{text}");
+    assert!(!text.contains("github/dependabot/github_actions/actions/checkout-5"));
+}
+
+#[test]
+fn test_truncate_middle_keeps_path_head_and_tail() {
+    let name = "github/dependabot/github_actions/actions/checkout-5";
+    let short = super::main::truncate_middle(name, 29);
+    assert!(short.chars().count() <= 29);
+    assert!(short.starts_with("github/"));
+    assert!(short.ends_with("/actions/checkout-5"));
+    assert!(short.contains(TRUNCATION_ELLIPSIS));
+    assert_eq!(super::main::truncate_middle("main", 8), "main");
+    assert_eq!(super::main::truncate_middle(name, 0), "");
+}
+
+#[tokio::test]
+async fn test_render_branch_checked_out_in_worktree_gets_marker() {
+    use crate::modules::git::client::{BranchKind, GitBranchItem};
+    use crate::modules::git::worktree::WorktreeItem;
+
+    let mut module = demo_module();
+    let branch = |name: &str, is_current: bool| GitBranchItem {
+        name: name.to_string(),
+        is_current,
+        kind: BranchKind::Local,
+        upstream: String::new(),
+        ahead: 0,
+        behind: 0,
+        gone: false,
+    };
+    module.sub_tab = GitSubTab::Branches;
+    module.branches = vec![
+        branch("main", true),
+        branch("jasper/knifefish", false),
+        branch("feature", false),
+    ];
+    module.worktrees = vec![
+        WorktreeItem {
+            path: "/repo/.git".to_string(),
+            head: COMMIT_HASH.to_string(),
+            branch: "main".to_string(),
+            is_current: true,
+            is_main: true,
+            is_bare: false,
+            unmerged: false,
+        },
+        WorktreeItem {
+            path: "/repo/.worktrees/knifefish".to_string(),
+            head: COMMIT_HASH.to_string(),
+            branch: "jasper/knifefish".to_string(),
+            is_current: false,
+            is_main: false,
+            is_bare: false,
+            unmerged: false,
+        },
+    ];
+    module.rebuild_branch_rows();
+
+    let lines = render_lines(&mut module);
+    let text = lines.join("\n");
+    let worktree_row = lines
+        .iter()
+        .find(|line| line.contains("jasper/knifefish"))
+        .expect("worktree branch row missing");
+    assert!(
+        worktree_row.contains(BRANCH_WORKTREE_SUFFIX.trim()),
+        "row: {worktree_row}\ntext:\n{text}"
+    );
+    let main_row = lines
+        .iter()
+        .find(|line| line.contains("main") && line.contains(BRANCH_CURRENT_TAG.trim()))
+        .expect("current branch row missing");
+    assert!(!main_row.contains(BRANCH_WORKTREE_SUFFIX.trim()));
+    let feature_row = lines
+        .iter()
+        .find(|line| line.contains("feature"))
+        .expect("feature row missing");
+    assert!(!feature_row.contains(BRANCH_WORKTREE_SUFFIX.trim()));
+}
+
+#[tokio::test]
+async fn test_render_conflict_middle_final_result_and_hint() {
+    let mut module = demo_module();
+    let final_line = "final merged line";
+    module.conflict_sides = Some(ConflictSides {
+        path: FILE_MAIN.to_string(),
+        ours: vec![OURS_LINE.to_string()],
+        result: vec![OURS_LINE.to_string(), final_line.to_string()],
+        theirs: vec![THEIRS_LINE.to_string()],
+    });
+    module.recalc_detail_pages();
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(CMP_TITLE_RESULT));
+    assert!(text.contains(final_line));
+    assert!(text.contains(CMP_CONFLICT_KEY_HINT.trim()));
+    assert!(!text.contains(CMP_CONFLICT_MARK_OURS));
+}
+
+#[tokio::test]
+async fn test_render_conflict_modal_offers_accept_both() {
+    let mut module = demo_module();
+    module.input_mode = crate::modules::git::state::GitInputMode::ConflictMenu {
+        path: FILE_MAIN.to_string(),
+    };
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains("Accept Both"));
+    assert!(text.contains("Accept Ours"));
+    assert!(text.contains("Accept Theirs"));
+}
+
+#[tokio::test]
+async fn test_error_modal_y_copies_reason_and_stays_open() {
+    use crate::modules::utils::tools::{MSG_ERROR_COPIED, MSG_ERROR_COPY_FAILED_PREFIX};
+
+    let mut module = demo_module();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    module.input_mode = GitInputMode::BranchError {
+        branch: "feature".to_string(),
+        reason: "branch is checked out in another worktree".to_string(),
+    };
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains("· y"));
+
+    module.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), &tx);
+    assert!(matches!(
+        module.input_mode,
+        GitInputMode::BranchError { .. }
+    ));
+    match rx.try_recv() {
+        Ok(Action::Notify { message, .. }) => assert!(
+            message == MSG_ERROR_COPIED || message.starts_with(MSG_ERROR_COPY_FAILED_PREFIX),
+            "unexpected notification: {message}"
+        ),
+        other => panic!("expected copy notification, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_repo_error_y_copies_message() {
+    use crate::modules::utils::tools::{MSG_ERROR_COPIED, MSG_ERROR_COPY_FAILED_PREFIX};
+
+    let mut module = demo_module();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    module.is_repo = false;
+    module.repo_error = Some("fatal: not a git repository".to_string());
+    module.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), &tx);
+    match rx.try_recv() {
+        Ok(Action::Notify { message, .. }) => assert!(
+            message == MSG_ERROR_COPIED || message.starts_with(MSG_ERROR_COPY_FAILED_PREFIX),
+            "unexpected notification: {message}"
+        ),
+        other => panic!("expected copy notification, got {other:?}"),
+    }
+    assert!(!module.is_repo);
 }

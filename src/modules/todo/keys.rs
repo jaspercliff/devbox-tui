@@ -66,19 +66,19 @@ impl TodoModule {
                 }
                 true
             }
-            TodoModal::NewCollection { mut buffer } => {
+            TodoModal::NewCollection { mut buffer, repo } => {
                 match key.code {
                     KeyCode::Esc => {}
-                    KeyCode::Enter => self.add_collection(buffer, tx),
+                    KeyCode::Enter => self.add_collection_under(repo.as_deref(), buffer, tx),
                     KeyCode::Backspace => {
                         buffer.pop();
-                        self.modal = TodoModal::NewCollection { buffer };
+                        self.modal = TodoModal::NewCollection { buffer, repo };
                     }
                     KeyCode::Char(c) => {
                         buffer.push(c);
-                        self.modal = TodoModal::NewCollection { buffer };
+                        self.modal = TodoModal::NewCollection { buffer, repo };
                     }
-                    _ => self.modal = TodoModal::NewCollection { buffer },
+                    _ => self.modal = TodoModal::NewCollection { buffer, repo },
                 }
                 true
             }
@@ -670,7 +670,7 @@ impl TodoModule {
                             buffer: String::new(),
                         };
                     }
-                    KeyCode::Char('i') => {
+                    KeyCode::Char(KEY_RENAME) => {
                         if selected >= 1 {
                             let buffer = subtasks
                                 .get(selected - 1)
@@ -827,77 +827,60 @@ impl TodoModule {
         }
     }
 
-    /// `Space` leader actions shared by the board and the archive list.
+    /// Direct action keys shared by the sidebar, board and archive list.
     /// Returns `true` when the key was consumed.
-    pub(super) fn handle_leader_key(
+    pub(super) fn handle_action_key(
         &mut self,
         key: KeyEvent,
         tx: &mpsc::UnboundedSender<Action>,
         archive: bool,
     ) -> bool {
         match key.code {
-            KeyCode::Char('h') | KeyCode::Left if !archive => self.move_selected(-1, tx),
-            KeyCode::Char('l') | KeyCode::Right if !archive => self.move_selected(1, tx),
-            KeyCode::Char('j') | KeyCode::Down if !archive => self.move_selected_vertical(1, tx),
-            KeyCode::Char('k') | KeyCode::Up if !archive => self.move_selected_vertical(-1, tx),
-            KeyCode::Char('a') if !archive => self.archive_selected(tx),
-            KeyCode::Char('A') if !archive => self.archive_all_done(tx),
-            KeyCode::Char('r') if !archive => self.open_reminder_picker(tx),
-            KeyCode::Char('R') if !archive => self.cycle_reminder_repeat(tx),
-            KeyCode::Char(LEADER_SNOOZE) if !archive => self.open_snooze_picker(tx),
-            KeyCode::Char('t') => self.edit_selected_tags(tx),
-            KeyCode::Char('T') => self.open_tag_picker(),
-            KeyCode::Char('e') => self.open_export_markdown(),
-            KeyCode::Char(LEADER_IMPORT) => self.open_import_markdown(),
-            KeyCode::Char(LEADER_REMINDERS) => self.open_reminder_list(),
-            KeyCode::Char(LEADER_SELECT_ALL_COLUMN) if !archive => {
+            KeyCode::Char(KEY_MOVE_LEFT) if !archive => self.move_selected(-1, tx),
+            KeyCode::Char(KEY_MOVE_RIGHT) if !archive => self.move_selected(1, tx),
+            KeyCode::Char(KEY_MOVE_DOWN) if !archive => self.move_selected_vertical(1, tx),
+            KeyCode::Char(KEY_MOVE_UP) if !archive => self.move_selected_vertical(-1, tx),
+            KeyCode::Char(KEY_ARCHIVE_SELECTED) if !archive => self.archive_selected(tx),
+            KeyCode::Char(KEY_ARCHIVE_ALL_DONE) if !archive => self.archive_all_done(tx),
+            KeyCode::Char(KEY_REMINDER) if !archive => self.open_reminder_picker(tx),
+            KeyCode::Char(KEY_REMINDER_REPEAT) if !archive => self.cycle_reminder_repeat(tx),
+            KeyCode::Char(KEY_SNOOZE) if !archive => self.open_snooze_picker(tx),
+            KeyCode::Char(KEY_TAGS) => self.edit_selected_tags(tx),
+            KeyCode::Char(KEY_TAG_FILTER) => self.open_tag_picker(),
+            KeyCode::Char(KEY_EXPORT) => self.open_export_markdown(),
+            KeyCode::Char(KEY_IMPORT) => self.open_import_markdown(),
+            KeyCode::Char(KEY_REMINDERS) => self.open_reminder_list(),
+            KeyCode::Char(KEY_SELECT_ALL_COLUMN) if !archive => {
                 self.select_all_in_column(tx);
             }
-            KeyCode::Char(LEADER_SORT) if !archive => self.cycle_board_sort(tx),
-            KeyCode::Char(LEADER_COLLAPSE_SUBTASKS) if !archive => {
+            KeyCode::Char(KEY_SORT) if !archive => self.cycle_board_sort(tx),
+            KeyCode::Char(KEY_COLLAPSE_SUBTASKS) if !archive => {
                 self.toggle_collapse_current(tx);
             }
-            KeyCode::Char(LEADER_PROMOTE_SUBTASK) if !archive => match self.focused_subtask() {
+            KeyCode::Char(KEY_PROMOTE_SUBTASK) if !archive => match self.focused_subtask() {
                 Some((id, idx)) => {
                     self.promote_subtask(id, idx, tx);
                 }
                 None => Self::notify(tx, MSG_SUBTASK_NO_SELECTION.to_string(), true),
             },
-            KeyCode::Char(LEADER_SUBTASK_UP) if !archive => match self.focused_subtask() {
-                Some((id, idx)) => {
-                    if let Some(next) = self.move_subtask(id, idx, -1, tx) {
-                        self.selected_subtask = Some(next);
-                    }
-                }
-                None => Self::notify(tx, MSG_SUBTASK_NO_SELECTION.to_string(), true),
-            },
-            KeyCode::Char(LEADER_SUBTASK_DOWN) if !archive => match self.focused_subtask() {
-                Some((id, idx)) => {
-                    if let Some(next) = self.move_subtask(id, idx, 1, tx) {
-                        self.selected_subtask = Some(next);
-                    }
-                }
-                None => Self::notify(tx, MSG_SUBTASK_NO_SELECTION.to_string(), true),
-            },
-            KeyCode::Char('v') => self.toggle_archive_view(),
+            KeyCode::Char(KEY_ARCHIVE_VIEW) => self.toggle_archive_view(),
             KeyCode::Char(c) if c == KEY_BRANCH => self.open_branch_dialog(false, tx),
             KeyCode::Char(c) if c == KEY_BRANCH_DIALOG => self.open_branch_dialog(true, tx),
-            KeyCode::Char(c) if c == LEADER_FROM_BRANCH => self.create_todo_from_branch(tx),
-            KeyCode::Char(LEADER_MOVE) if !archive => self.open_move_picker(tx),
-            KeyCode::Char(LEADER_PRIORITY) if !archive => {
+            KeyCode::Char(KEY_FROM_BRANCH) => self.create_todo_from_branch(tx),
+            KeyCode::Char(KEY_MOVE_COLLECTION) if !archive => self.open_move_picker(tx),
+            KeyCode::Char(KEY_PRIORITY) if !archive => {
                 let ids = self.target_ids();
                 self.cycle_priority_targets(&ids, tx);
             }
-            KeyCode::Char(LEADER_DUE) if !archive => self.open_due_picker(tx),
-            KeyCode::Char(LEADER_DETAIL) => self.open_detail(tx),
-            KeyCode::Char(LEADER_NOTES) if !archive => self.open_notes_editor(tx),
-            KeyCode::Char(LEADER_SUBTASKS) if !archive => self.open_subtasks(tx),
-            KeyCode::Char(LEADER_TASK_REPEAT) if !archive => self.cycle_task_repeat(tx),
-            KeyCode::Char('x') => self.request_delete_targets(tx),
-            KeyCode::Char('c') if archive && self.archived_count() > 0 => {
+            KeyCode::Char(KEY_DUE) if !archive => self.open_due_picker(tx),
+            KeyCode::Char(KEY_DETAIL) => self.open_detail(tx),
+            KeyCode::Char(KEY_NOTES) if !archive => self.open_notes_editor(tx),
+            KeyCode::Char(KEY_SUBTASKS) if !archive => self.open_subtasks(tx),
+            KeyCode::Char(KEY_TASK_REPEAT) if !archive => self.cycle_task_repeat(tx),
+            KeyCode::Char(KEY_CLEAR_ARCHIVE) if archive && self.archived_count() > 0 => {
                 self.modal = TodoModal::ConfirmClearArchive;
             }
-            _ => {}
+            _ => return false,
         }
         true
     }
@@ -923,7 +906,7 @@ impl TodoModule {
 
     fn delete_sidebar_entry(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         match self.current_entry() {
-            SidebarEntry::Collection(name) => {
+            SidebarEntry::Collection(name) | SidebarEntry::RepoSubCollection { name, .. } => {
                 self.modal = TodoModal::ConfirmDeleteCollection { name };
             }
             SidebarEntry::RepoCollection(_) => {
@@ -939,11 +922,6 @@ impl TodoModule {
             if key.code == KeyCode::Char('g') {
                 self.select_sidebar(0);
             }
-            return;
-        }
-        if self.space_pending {
-            self.space_pending = false;
-            self.handle_leader_key(key, tx, self.in_archive_view());
             return;
         }
         let entries_len = self.sidebar_entries().len();
@@ -963,18 +941,28 @@ impl TodoModule {
             }
             KeyCode::Char('g') => self.pending_g = true,
             KeyCode::Char('G') => self.select_sidebar(entries_len.saturating_sub(1)),
-            KeyCode::Char(' ') => self.space_pending = true,
-            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter | KeyCode::Tab => {
+            KeyCode::Enter => match self.current_entry() {
+                SidebarEntry::RepoCollection(name) if self.repo_has_sub_collections(&name) => {
+                    self.toggle_repo_collapse(&name);
+                }
+                _ => self.focus = TodoFocus::List,
+            },
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => {
                 self.focus = TodoFocus::List;
-                self.space_pending = false;
             }
             KeyCode::Char(KEY_NEW_COLLECTION) => {
+                let repo = match self.current_entry() {
+                    SidebarEntry::RepoCollection(name) => Some(name),
+                    SidebarEntry::RepoSubCollection { repo, .. } => Some(repo),
+                    _ => None,
+                };
                 self.modal = TodoModal::NewCollection {
                     buffer: String::new(),
+                    repo,
                 };
             }
-            KeyCode::Char('i') => match self.current_entry() {
-                SidebarEntry::Collection(name) => {
+            KeyCode::Char(KEY_RENAME) => match self.current_entry() {
+                SidebarEntry::Collection(name) | SidebarEntry::RepoSubCollection { name, .. } => {
                     self.modal = TodoModal::RenameCollection {
                         buffer: name.clone(),
                         old: name,
@@ -987,7 +975,9 @@ impl TodoModule {
             },
             KeyCode::Char('x') => self.delete_sidebar_entry(tx),
             KeyCode::Char('u') => self.undo_last(tx),
-            _ => {}
+            _ => {
+                self.handle_action_key(key, tx, self.in_archive_view());
+            }
         }
     }
 
@@ -1004,7 +994,6 @@ impl TodoModule {
             self.select_sidebar(archive);
         }
         self.focus = TodoFocus::List;
-        self.space_pending = false;
     }
 
     pub(super) fn handle_board_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
@@ -1014,11 +1003,6 @@ impl TodoModule {
                 self.board_selected = 0;
                 self.selected_subtask = None;
             }
-            return;
-        }
-        if self.space_pending {
-            self.space_pending = false;
-            self.handle_leader_key(key, tx, false);
             return;
         }
         // Normalize a stale inline subtask cursor before dispatching.
@@ -1067,9 +1051,6 @@ impl TodoModule {
                 self.switch_board_column(self.board_column.index().saturating_sub(1));
             }
             KeyCode::Char(KEY_MULTI) => self.toggle_multi_selected(tx),
-            KeyCode::Char(' ') => {
-                self.space_pending = true;
-            }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.clear_multi();
                 self.selected_subtask = None;
@@ -1080,7 +1061,7 @@ impl TodoModule {
                     buffer: String::new(),
                 };
             }
-            KeyCode::Char('i') | KeyCode::Enter => {
+            KeyCode::Char(KEY_RENAME) | KeyCode::Enter => {
                 if let Some(id) = self.selected_item_id()
                     && let Some(title) = self.item_title(id)
                 {
@@ -1098,7 +1079,9 @@ impl TodoModule {
             }
             KeyCode::Char('x') => self.request_delete_targets(tx),
             KeyCode::Char('u') => self.undo_last(tx),
-            _ => {}
+            _ => {
+                self.handle_action_key(key, tx, false);
+            }
         }
     }
 
@@ -1147,7 +1130,7 @@ impl TodoModule {
                 }
                 true
             }
-            KeyCode::Char('i') => {
+            KeyCode::Char(KEY_RENAME) => {
                 if let Some(id) = self.selected_item_id() {
                     let title = self
                         .store
@@ -1194,6 +1177,19 @@ impl TodoModule {
                 }
                 true
             }
+            KeyCode::Char(KEY_MOVE_UP) | KeyCode::Char(KEY_MOVE_DOWN) => {
+                let delta = if key.code == KeyCode::Char(KEY_MOVE_DOWN) {
+                    1
+                } else {
+                    -1
+                };
+                if let Some(id) = self.selected_item_id()
+                    && let Some(next) = self.move_subtask(id, sub_idx, delta, tx)
+                {
+                    self.selected_subtask = Some(next);
+                }
+                true
+            }
             KeyCode::Esc => {
                 self.selected_subtask = None;
                 true
@@ -1226,11 +1222,6 @@ impl TodoModule {
             }
             return;
         }
-        if self.space_pending {
-            self.space_pending = false;
-            self.handle_leader_key(key, tx, true);
-            return;
-        }
         let len = self.visible_items().len();
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
@@ -1245,9 +1236,7 @@ impl TodoModule {
             KeyCode::Char('G') => self.list_selected = len.saturating_sub(1),
             KeyCode::Char('h') | KeyCode::Left | KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = TodoFocus::Sidebar;
-                self.space_pending = false;
             }
-            KeyCode::Char(' ') => self.space_pending = true,
             KeyCode::Char(KEY_NEW_TODO) => {
                 self.modal = TodoModal::New {
                     buffer: String::new(),
@@ -1257,9 +1246,13 @@ impl TodoModule {
                 self.restore_selected(tx);
             }
             KeyCode::Char('x') => self.request_delete_targets(tx),
+            KeyCode::Char('F') => self.cycle_archive_time_filter(tx),
+            KeyCode::Char('O') => self.cycle_archive_collection_filter(tx),
             KeyCode::Char('/') => self.open_filter(),
             KeyCode::Esc => self.clear_filter(tx),
-            _ => {}
+            _ => {
+                self.handle_action_key(key, tx, true);
+            }
         }
     }
 }

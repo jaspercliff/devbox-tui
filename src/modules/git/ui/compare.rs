@@ -19,6 +19,7 @@ use super::super::{
     state::{CompareRenderCache, RenderedComparePane},
 };
 use super::highlight::highlight_code;
+use super::text::sanitize_line;
 use crate::theme;
 
 #[cfg(test)]
@@ -221,7 +222,7 @@ fn build_compare_pane(rows: &[CompareRow], side: Side) -> RenderedComparePane {
 
 fn compare_line(row: &CompareRow, side: Side) -> (Line<'static>, Line<'static>) {
     if row.kind == CompareRowKind::Section {
-        let text = row.section.as_deref().unwrap_or_default();
+        let text = sanitize_line(row.section.as_deref().unwrap_or_default());
         let blank_gutter = Line::from(CMP_GUTTER_BLANK.repeat(CMP_GUTTER_WIDTH as usize));
         let code = Line::from(Span::styled(
             format!("{CMP_SECTION_INDENT}{text}"),
@@ -232,47 +233,26 @@ fn compare_line(row: &CompareRow, side: Side) -> (Line<'static>, Line<'static>) 
         return (blank_gutter, code);
     }
 
+    let old_sanitized = row.old_text.as_deref().map(sanitize_line);
+    let new_sanitized = row.new_text.as_deref().map(sanitize_line);
+    let old_code = old_sanitized.as_deref();
+    let new_code = new_sanitized.as_deref();
+
     let no = match side {
         Side::Old => row.old_no,
         Side::New => row.new_no,
     };
     let (_, color, marker, emphasized): (Option<&str>, Color, &str, bool) = match (side, row.kind) {
-        (Side::Old, CompareRowKind::Context) => (
-            row.old_text.as_deref(),
-            theme::fg(),
-            CMP_GUTTER_CONTEXT,
-            false,
-        ),
-        (Side::New, CompareRowKind::Context) => (
-            row.new_text.as_deref(),
-            theme::fg(),
-            CMP_GUTTER_CONTEXT,
-            false,
-        ),
-        (Side::Old, CompareRowKind::Modified) => (
-            row.old_text.as_deref(),
-            theme::orange(),
-            CMP_GUTTER_MODIFIED,
-            true,
-        ),
-        (Side::New, CompareRowKind::Modified) => (
-            row.new_text.as_deref(),
-            theme::orange(),
-            CMP_GUTTER_MODIFIED,
-            true,
-        ),
-        (Side::Old, CompareRowKind::Removed) => (
-            row.old_text.as_deref(),
-            theme::red(),
-            CMP_GUTTER_REMOVED,
-            true,
-        ),
-        (Side::New, CompareRowKind::Added) => (
-            row.new_text.as_deref(),
-            theme::green(),
-            CMP_GUTTER_ADDED,
-            true,
-        ),
+        (Side::Old, CompareRowKind::Context) => (old_code, theme::fg(), CMP_GUTTER_CONTEXT, false),
+        (Side::New, CompareRowKind::Context) => (new_code, theme::fg(), CMP_GUTTER_CONTEXT, false),
+        (Side::Old, CompareRowKind::Modified) => {
+            (old_code, theme::orange(), CMP_GUTTER_MODIFIED, true)
+        }
+        (Side::New, CompareRowKind::Modified) => {
+            (new_code, theme::orange(), CMP_GUTTER_MODIFIED, true)
+        }
+        (Side::Old, CompareRowKind::Removed) => (old_code, theme::red(), CMP_GUTTER_REMOVED, true),
+        (Side::New, CompareRowKind::Added) => (new_code, theme::green(), CMP_GUTTER_ADDED, true),
         _ => (None, theme::fg_muted(), CMP_GUTTER_FILLER, false),
     };
 
@@ -292,15 +272,10 @@ fn compare_line(row: &CompareRow, side: Side) -> (Line<'static>, Line<'static>) 
         ),
     ];
     let code_text = match side {
-        Side::Old => row.old_text.as_deref(),
-        Side::New => row.new_text.as_deref(),
+        Side::Old => old_code,
+        Side::New => new_code,
     };
-    let mut code = match (
-        row.kind,
-        code_text,
-        row.old_text.as_deref(),
-        row.new_text.as_deref(),
-    ) {
+    let mut code = match (row.kind, code_text, old_code, new_code) {
         (CompareRowKind::Modified, Some(_), Some(old), Some(new)) => {
             modified_code_spans(old, new, side, color)
         }
@@ -393,7 +368,7 @@ pub(super) fn render_conflict(module: &mut GitModule, frame: &mut Frame, area: R
     let (path, line_count) = module
         .conflict_sides
         .as_ref()
-        .map(|s| (s.path.clone(), s.line_count()))
+        .map(|s| (sanitize_line(&s.path), s.line_count()))
         .unwrap_or_default();
     let active = module.focus == GitFocus::Detail;
     let hunk_info = module
@@ -402,7 +377,7 @@ pub(super) fn render_conflict(module: &mut GitModule, frame: &mut Frame, area: R
         .map(|sides| {
             let hunks = parse_conflict_hunks(&sides.result);
             if hunks.is_empty() {
-                String::new()
+                CMP_CONFLICT_READY_LABEL.to_string()
             } else {
                 format!(
                     " {CMP_TITLE_SEP}{HUNK_CONFLICT_PREFIX}{}/{}",
@@ -417,7 +392,7 @@ pub(super) fn render_conflict(module: &mut GitModule, frame: &mut Frame, area: R
         CMP_TITLE_CONFLICT,
         theme::orange(),
         format!(
-            " {CMP_TITLE_SEP} {} {CMP_TITLE_SEP} {line_count}{hunk_info}{}",
+            " {CMP_TITLE_SEP} {} {CMP_TITLE_SEP} {line_count}{hunk_info}{CMP_CONFLICT_KEY_HINT}{}",
             path,
             scroll_position_hint(module)
         ),
@@ -469,6 +444,7 @@ fn build_conflict_pane(lines: &[String], first_no: usize, is_result: bool) -> Re
 }
 
 fn conflict_line(text: &str, no: usize, is_result: bool) -> (Line<'static>, Line<'static>) {
+    let text = sanitize_line(text);
     let marker = is_result
         && (text.starts_with(CMP_CONFLICT_MARK_OURS)
             || text.starts_with(CMP_CONFLICT_MARK_SEP)
@@ -488,7 +464,7 @@ fn conflict_line(text: &str, no: usize, is_result: bool) -> (Line<'static>, Line
             Style::default().fg(theme::border_inactive()),
         ),
     ];
-    let mut code = highlight_code(text, color);
+    let mut code = highlight_code(&text, color);
     if marker {
         let highlight = Style::default()
             .fg(theme::orange())

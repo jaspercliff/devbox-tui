@@ -96,7 +96,6 @@ impl Module for TodoModule {
             return;
         }
         if self.handle_modal_key(key, tx) {
-            self.space_pending = false;
             self.pending_g = false;
             return;
         }
@@ -108,6 +107,9 @@ impl Module for TodoModule {
 
     fn handle_mouse(&mut self, mouse: MouseEvent, tx: &mpsc::UnboundedSender<Action>) {
         if self.read_only {
+            return;
+        }
+        if self.handle_sidebar_mouse(mouse, tx) {
             return;
         }
         if self.is_board() && self.focus == TodoFocus::List {
@@ -163,7 +165,7 @@ impl Module for TodoModule {
         let cfg = crate::config::get();
         if self.last_archive_check.elapsed() >= Duration::from_secs(cfg.auto_archive_check_secs) {
             self.last_archive_check = Instant::now();
-            self.auto_archive_stale(Some(tx));
+            self.auto_archive_weekly(Some(tx));
         }
         if self.last_reminder_check.elapsed() >= Duration::from_secs(cfg.reminder_check_secs) {
             self.last_reminder_check = Instant::now();
@@ -212,6 +214,15 @@ impl Module for TodoModule {
         }
         if let Some(tag) = &self.tag_filter {
             filter.push_str(&format!("{MSG_FILTER_TAG_PREFIX}{tag}"));
+        }
+        if self.in_archive_view() {
+            if self.archive_time_filter != ArchiveTimeFilter::All {
+                filter.push_str(&format!(" · {}", self.archive_time_filter.label()));
+            }
+            if let Some(col) = &self.archive_collection_filter {
+                let name = col.as_deref().unwrap_or("未分类");
+                filter.push_str(&format!(" · @{name}"));
+            }
         }
         let multi = if self.multi_selected.is_empty() {
             String::new()
@@ -285,9 +296,7 @@ impl Module for TodoModule {
                 let ids = self.target_ids();
                 let target = if arg == MSG_NONE_VALUE || arg == MSG_UNCATEGORIZED {
                     None
-                } else if self.store.collections.iter().any(|c| c == arg)
-                    || self.store.repo_collections.iter().any(|c| c == arg)
-                {
+                } else if self.collection_exists(arg) {
                     Some(arg.to_string())
                 } else {
                     Self::notify(

@@ -13,8 +13,10 @@ use super::super::{
     GitFocus, GitLogMode, GitModule, click_kind, client::CommitFileItem, constants::*,
 };
 use super::compare::render_compare;
+use super::text::{sanitize_line, scroll_spans_left};
 use crate::click::{self, Click};
 use crate::theme;
+use unicode_width::UnicodeWidthChar;
 
 fn status_color(status: char) -> Color {
     match status {
@@ -25,9 +27,9 @@ fn status_color(status: char) -> Color {
     }
 }
 
-fn file_item(file: &CommitFileItem) -> ListItem<'static> {
+fn commit_file_spans(file: &CommitFileItem) -> Vec<Span<'static>> {
     let color = status_color(file.status);
-    ListItem::new(Line::from(vec![
+    vec![
         Span::styled(
             format!(" {} ", file.status),
             Style::default()
@@ -35,8 +37,47 @@ fn file_item(file: &CommitFileItem) -> ListItem<'static> {
                 .fg(theme::bg())
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" {}", file.path), Style::default().fg(theme::fg())),
-    ]))
+        Span::styled(
+            format!(" {}", sanitize_line(&file.path)),
+            Style::default().fg(theme::fg()),
+        ),
+    ]
+}
+
+fn commit_file_row_width(file: &CommitFileItem) -> u16 {
+    commit_file_spans(file)
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .map(|ch| ch.width().unwrap_or(0) as u16)
+        .sum()
+}
+
+fn file_item(file: &CommitFileItem, hscroll: u16) -> ListItem<'static> {
+    ListItem::new(Line::from(scroll_spans_left(
+        commit_file_spans(file),
+        hscroll as usize,
+    )))
+}
+
+fn commit_files_scroll_hint(module: &GitModule) -> Option<String> {
+    let max = module.max_commit_files_hscroll();
+    if max == 0 {
+        return None;
+    }
+    let left = if module.commit_files_hscroll > 0 {
+        CMP_HSCROLL_ARROW_LEFT
+    } else {
+        CMP_GUTTER_BLANK
+    };
+    let right = if module.commit_files_hscroll < max {
+        CMP_HSCROLL_ARROW_RIGHT
+    } else {
+        CMP_GUTTER_BLANK
+    };
+    Some(format!(
+        "{left}{CMP_HSCROLL_COL_PREFIX}{}{CMP_HSCROLL_COL_SUFFIX}{right}",
+        module.commit_files_hscroll
+    ))
 }
 
 /// Commit metadata shown in the Log detail header.
@@ -105,7 +146,7 @@ fn header_message_lines(info: &CommitHeader) -> Vec<String> {
     let mut lines: Vec<String> = all
         .iter()
         .take(COMMIT_HEADER_MAX_MESSAGE_LINES)
-        .map(|line| (*line).to_string())
+        .map(|line| sanitize_line(line))
         .collect();
     if all.len() > COMMIT_HEADER_MAX_MESSAGE_LINES
         && let Some(last) = lines.last_mut()
@@ -146,7 +187,7 @@ fn render_commit_header(info: &CommitHeader, frame: &mut Frame, area: Rect) {
     ];
     if !info.refs.is_empty() {
         title.push(Span::styled(
-            format!("  {}", info.refs),
+            format!("  {}", sanitize_line(&info.refs)),
             Style::default()
                 .fg(theme::cyan())
                 .add_modifier(Modifier::BOLD),
@@ -154,7 +195,11 @@ fn render_commit_header(info: &CommitHeader, frame: &mut Frame, area: Rect) {
     }
     let block = theme::panel_block(false).title(Line::from(title));
     let mut lines = vec![Line::from(Span::styled(
-        format!(" {}{COMMIT_HEADER_META_SEP}{} ", info.author, info.date),
+        format!(
+            " {}{COMMIT_HEADER_META_SEP}{} ",
+            sanitize_line(&info.author),
+            info.date
+        ),
         Style::default().fg(theme::fg_muted()),
     ))];
     for message_line in header_message_lines(info) {
@@ -194,13 +239,23 @@ pub(super) fn render_log_detail(module: &mut GitModule, frame: &mut Frame, area:
 
 fn render_commit_files(module: &mut GitModule, frame: &mut Frame, area: Rect) {
     let active = module.focus == GitFocus::Detail;
+    let inner = theme::panel_block(active).inner(area);
+    let max_width = module
+        .commit_files
+        .iter()
+        .map(commit_file_row_width)
+        .max()
+        .unwrap_or(0);
+    module.set_commit_files_geometry(inner, max_width);
+    let scroll_hint = commit_files_scroll_hint(module);
     let title = super::main::list_title(
         ICON_LOG_FILES,
         LABEL_LOG_FILES,
         module.commit_files.len(),
         theme::cyan(),
-        None,
+        scroll_hint.as_deref(),
     );
+    let hscroll = module.commit_files_hscroll;
     let items: Vec<ListItem> = if module.commit_files.is_empty() {
         let hint = if module.commit_loading {
             LABEL_LOG_LOADING
@@ -209,7 +264,11 @@ fn render_commit_files(module: &mut GitModule, frame: &mut Frame, area: Rect) {
         };
         vec![super::main::empty_hint(hint)]
     } else {
-        module.commit_files.iter().map(file_item).collect()
+        module
+            .commit_files
+            .iter()
+            .map(|file| file_item(file, hscroll))
+            .collect()
     };
     let block = theme::panel_block(active).title(title);
     let inner = block.inner(area);
@@ -263,15 +322,24 @@ fn render_commit_diff(module: &mut GitModule, frame: &mut Frame, area: Rect) {
     ]);
     let block = theme::panel_block(active).title(title);
     let empty = module.detail_text.is_empty();
-    let text = if empty {
-        LABEL_LOG_DIFF_HINT
-    } else {
-        module.detail_text.as_str()
-    };
-    let style = if empty {
-        Style::default().fg(theme::fg_muted())
-    } else {
-        Style::default().fg(theme::fg())
-    };
-    frame.render_widget(Paragraph::new(text).style(style).block(block), area);
+    if empty {
+        frame.render_widget(
+            Paragraph::new(LABEL_LOG_DIFF_HINT)
+                .style(Style::default().fg(theme::fg_muted()))
+                .block(block),
+            area,
+        );
+        return;
+    }
+    let lines: Vec<Line> = module
+        .detail_text
+        .lines()
+        .map(|l| Line::raw(sanitize_line(l)))
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(theme::fg()))
+            .block(block),
+        area,
+    );
 }

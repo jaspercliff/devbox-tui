@@ -167,6 +167,16 @@ impl UtilsModule {
         }
     }
 
+    /// Error message currently displayed by the active tool pane, if any.
+    pub(super) fn active_error_text(&self) -> Option<&str> {
+        match self.sub_tab {
+            UtilsSubTab::Json => self.json_error.as_deref(),
+            UtilsSubTab::Base64 => self.b64_error.as_deref(),
+            UtilsSubTab::Jwt => self.jwt_error.as_deref(),
+            UtilsSubTab::Diff | UtilsSubTab::KillPort => None,
+        }
+    }
+
     pub(super) fn parsed_port_filter(&self) -> Result<Option<u16>, String> {
         let t = self.port_filter.trim();
         if t.is_empty() {
@@ -207,5 +217,28 @@ impl UtilsModule {
             UtilsSubTab::Jwt => &mut self.jwt_scroll,
             UtilsSubTab::KillPort => &mut self.jwt_scroll,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_error_text_follows_selected_tool() {
+        let mut module = UtilsModule::new();
+        module.json_error = Some("json boom".to_string());
+        module.b64_error = Some("b64 boom".to_string());
+        module.jwt_error = Some("jwt boom".to_string());
+        module.sub_tab = UtilsSubTab::Json;
+        assert_eq!(module.active_error_text(), Some("json boom"));
+        module.sub_tab = UtilsSubTab::Base64;
+        assert_eq!(module.active_error_text(), Some("b64 boom"));
+        module.sub_tab = UtilsSubTab::Jwt;
+        assert_eq!(module.active_error_text(), Some("jwt boom"));
+        module.sub_tab = UtilsSubTab::Diff;
+        assert_eq!(module.active_error_text(), None);
+        module.sub_tab = UtilsSubTab::KillPort;
+        assert_eq!(module.active_error_text(), None);
     }
 }

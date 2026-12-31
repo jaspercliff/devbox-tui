@@ -19,7 +19,6 @@ impl TodoModule {
                 }
                 let prev = self.sidebar_selected;
                 self.focus = TodoFocus::Sidebar;
-                self.space_pending = false;
                 self.select_sidebar(a as usize);
                 // Clicking the already selected collection enters its board/list.
                 if double || a as usize == prev {
@@ -31,7 +30,6 @@ impl TodoModule {
                     return;
                 }
                 self.focus = TodoFocus::List;
-                self.space_pending = false;
                 let (item_row, subtask_row) = unpack_board_subtask(b);
                 let idx = a as usize;
                 if idx < TodoColumn::ALL.len() {
@@ -71,7 +69,6 @@ impl TodoModule {
                     return;
                 }
                 self.focus = TodoFocus::List;
-                self.space_pending = false;
                 let (item_row, subtask_row) = unpack_board_subtask(b);
                 let idx = a as usize;
                 if idx < TodoColumn::ALL.len() {
@@ -95,7 +92,6 @@ impl TodoModule {
                     return;
                 }
                 self.focus = TodoFocus::List;
-                self.space_pending = false;
                 self.switch_board_column(a as usize);
             }
             BOARD_ITEM => {
@@ -103,7 +99,6 @@ impl TodoModule {
                     return;
                 }
                 self.focus = TodoFocus::List;
-                self.space_pending = false;
                 self.selected_subtask = None;
                 let idx = a as usize;
                 if idx < TodoColumn::ALL.len() {

@@ -35,7 +35,7 @@
 - 请求构建：Params（含 `path` 参数替换）、Headers、Body（None / JSON / Text / XML / SPARQL / Form URL Encoded / Multipart Form / File，File 类型从本地路径读取原始字节发送，默认 `application/octet-stream`）、Auth（None / Inherit / Bearer / Basic / API Key，API Key 可选 header 或 query 位置；`Inherit` 沿 `folder.yml` / `opencollection.yml` 的 `request.auth` 向上继承）
 - Body 标签按 `Space b` / `Space B` 循环切换类型（反向），表单模式下 `a` 新增字段、`i`/`Enter` 编辑、`f` 切换普通字段 / 文件字段（文件字段填本地路径，发送时作为文件上传）、`t` 启用/禁用、`x` 删除；Body 标签按 `=` 格式化 JSON，`i`/`Enter` 进入 Raw 编辑
 - 环境变量：`Space e` 打开环境管理（`h`/`l` 切换当前环境、`o` 新建环境、`r` 重命名环境、`dd` 删除环境、`j`/`k` 选择变量、`a` 新增变量、`i`/`Enter` 编辑变量、`Space` 启用/禁用变量、`x` 删除变量），支持 `{{var}}` 替换，多环境切换；请求级 `runtime.variables` 可覆盖环境值；环境定义读写当前集合的 `environments/*.yml`；激活环境按工作区保存环境名称，切换集合互不干扰
-- 发送与取消（`Space s` / `Esc`），响应 JSON 高亮、状态码/耗时/大小、搜索（`/`，`n`/`N` 跳转匹配）、Headers 查看；`y` 复制响应体到剪贴板
+- 发送与取消（`Space s` / `Esc`），响应 JSON 高亮、状态码/耗时/大小、搜索（`/`，`n`/`N` 跳转匹配）、Headers 查看；`y` 复制响应体到剪贴板（请求失败时复制错误信息）
 - 保存响应：Response 窗格按 `Space w`（或 `:saveresponse`）把原始响应体保存到文件
 - 响应变量提取：`:extract <json.path> [env_var]` 自动从最新 JSON 响应中提取字段（如 `data.access_token`）写入当前激活环境的 `{{var}}`
 - 四窗格导航：`Ctrl+h/j/k/l`、`Ctrl+w` 前缀或 `Tab` / `Shift+Tab` 切换侧栏 / URL / 请求 / 响应
@@ -62,7 +62,7 @@
 | `Space V` | 在 Neovim / `$EDITOR` 中查看最新响应体（临时文件，不写回） |
 | `gd` | 跳转到当前请求绑定的后端源码（`$EDITOR`，默认 `nvim +行号`；Neovim 嵌入模式下经 RPC 打开） |
 | `gl` | 打开 fzf-lua 风格源码选择器：模糊过滤类 / 方法并预览源码，`Enter` 绑定（`manual:true`）并保存，`Esc` 取消 |
-| `y` | 复制响应体到剪贴板 |
+| `y` | 复制响应体到剪贴板；请求失败（显示 `Error:`）时复制报错信息 |
 | `r` | 重命名当前请求（侧栏选中请求时重命名该请求） |
 | `Esc` | 清除侧栏过滤 / 收起响应搜索 / 关闭弹窗 |
 

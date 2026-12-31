@@ -5,7 +5,7 @@
 ## 语法总览
 
 ```text
-x [todo|docker|http|git|utils]   启动 TUI（默认恢复上次会话）
+x [todo|docker|http|git|github|utils|ssh]   启动 TUI（默认恢复上次会话）
 x update [--check] [--force]     检查并更新到最新版本
 x api sync [options]             从 OpenAPI 生成 OpenCollection 请求集合
 x -h | --help                    显示帮助
@@ -21,7 +21,9 @@ x -V | --version                 显示版本
 | `x docker` | 启动并定位到 Docker 标签页 |
 | `x http` | 启动并定位到 HTTP 标签页 |
 | `x git` | 启动并定位到 Git 标签页 |
+| `x github` | 启动并定位到 GitHub 标签页 |
 | `x utils` | 启动并定位到 Utils 标签页 |
+| `x ssh` | 启动并定位到 SSH 标签页 |
 | `x update` | 下载、校验并安装最新 release |
 | `x update --check` | 只检查是否有新版本，不安装 |
 | `x update --force` | 即使当前已是最新版本也重新安装 |
@@ -38,6 +40,7 @@ x -V | --version                 显示版本
 ```bash
 x git        # 直接打开 Git 模块（Neovim 插件 xdeck.nvim 也使用该参数）
 x http       # 直接打开 HTTP 模块
+x github     # 直接打开 GitHub 模块
 ```
 
 模块启动时会沿用当前工作目录：
@@ -46,6 +49,8 @@ x http       # 直接打开 HTTP 模块
 - **HTTP**：优先打开配置项 `http_work_dir` 指定的工作区，否则自动发现当前目录或其上级目录中的 OpenCollection。
 - **Docker**：容器文件浏览器拷贝文件的目标目录为启动目录。
 - **Todo**：启动目录位于 Git 仓库时，会自动在归档下方创建并选中该仓库对应的待办集合。
+- **GitHub**：与 Git 模块共用仓库上下文，默认打开启动目录所在仓库，并在 Git 模块切换仓库后自动跟随。
+- **SSH**：读取 `~/.ssh/config` 与 `ssh_hosts` 配置构建主机列表，并恢复上次选中的主机。
 
 ## 更新：`x update`
 
@@ -96,7 +101,7 @@ x api sync --dry-run        # 只统计请求数，不写文件
 
 | 旧写法 | 新写法 |
 | --- | --- |
-| `x 1` … `x 5` | `x todo` / `x docker` / `x http` / `x git` / `x utils` |
+| `x 1` … `x 6` | `x todo` / `x docker` / `x http` / `x git` / `x github` / `x utils` |
 | `x --check-update` | `x update --check` |
 | `x self-update`、`x update`、`x upgrade`、`x --update` | `x update` |
 | `x self-update --check`、`x self-update --check-only` | `x update --check` |

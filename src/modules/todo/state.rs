@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike, Weekday};
 
@@ -503,6 +503,15 @@ pub struct TodoStore {
     /// Per-collection icon / color overrides, keyed by collection name.
     #[serde(default)]
     pub collection_styles: BTreeMap<String, CollectionStyle>,
+    /// User-created sub-collections nested under repository collections,
+    /// keyed by repository collection name (display order preserved).
+    #[serde(default)]
+    pub repo_sub_collections: BTreeMap<String, Vec<String>>,
+    /// Timestamp of the last weekly automatic archive run (Monday 00:00 local
+    /// week boundary), persisted so tasks completed mid-week are not archived
+    /// until the next Monday.
+    #[serde(default)]
+    pub last_auto_archive: Option<String>,
 }
 
 /// Visual override for a collection row in the sidebar and panel title.
@@ -572,6 +581,25 @@ fn normalize_store(mut store: TodoStore) -> TodoStore {
     store
         .collections
         .retain(|name| !store.repo_collections.contains(name));
+    // Sub-collections must belong to a known repository and stay globally unique.
+    let mut seen: BTreeSet<String> = store
+        .collections
+        .iter()
+        .chain(store.repo_collections.iter())
+        .cloned()
+        .collect();
+    let mut grouped = std::mem::take(&mut store.repo_sub_collections);
+    let mut subs = BTreeMap::new();
+    for repo in &store.repo_collections {
+        let Some(mut names) = grouped.remove(repo) else {
+            continue;
+        };
+        names.retain(|name| seen.insert(name.clone()));
+        if !names.is_empty() {
+            subs.insert(repo.clone(), names);
+        }
+    }
+    store.repo_sub_collections = subs;
     store
 }
 
@@ -930,6 +958,11 @@ pub enum SidebarEntry {
     Collection(String),
     Archive,
     RepoCollection(String),
+    /// User-created collection nested under a repository collection.
+    RepoSubCollection {
+        repo: String,
+        name: String,
+    },
 }
 
 /// Selected column in the right-hand board (status view only).
@@ -1043,6 +1076,35 @@ impl BoardSort {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArchiveTimeFilter {
+    #[default]
+    All,
+    Today,
+    Last7Days,
+    Last30Days,
+}
+
+impl ArchiveTimeFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Today,
+            Self::Today => Self::Last7Days,
+            Self::Last7Days => Self::Last30Days,
+            Self::Last30Days => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部时间",
+            Self::Today => "今天归档",
+            Self::Last7Days => "近 7 天",
+            Self::Last30Days => "近 30 天",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TodoFocus {
     Sidebar,
@@ -1069,13 +1131,18 @@ impl SidebarEntry {
             SidebarEntry::RepoCollection(name) => {
                 format!("{REPO_ENTRY_KEY_PREFIX}{name}")
             }
+            SidebarEntry::RepoSubCollection { repo, name } => {
+                format!("{REPO_SUB_ENTRY_KEY_PREFIX}{repo}/{name}")
+            }
         }
     }
 
-    /// Name of the underlying collection, shared by both collection kinds.
+    /// Name of the underlying collection, shared by all collection kinds.
     pub fn collection_name(&self) -> Option<&str> {
         match self {
-            SidebarEntry::Collection(name) | SidebarEntry::RepoCollection(name) => Some(name),
+            SidebarEntry::Collection(name)
+            | SidebarEntry::RepoCollection(name)
+            | SidebarEntry::RepoSubCollection { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -1085,7 +1152,9 @@ impl SidebarEntry {
         match self {
             SidebarEntry::All => SIDEBAR_ALL_KEY.to_string(),
             SidebarEntry::Archive => SIDEBAR_ARCHIVE_LABEL.to_string(),
-            SidebarEntry::Collection(name) | SidebarEntry::RepoCollection(name) => name.clone(),
+            SidebarEntry::Collection(name)
+            | SidebarEntry::RepoCollection(name)
+            | SidebarEntry::RepoSubCollection { name, .. } => name.clone(),
         }
     }
 }
@@ -1147,6 +1216,8 @@ pub enum TodoModal {
     },
     NewCollection {
         buffer: String,
+        /// Repository the new sub-collection is nested under (`None` = top-level).
+        repo: Option<String>,
     },
     RenameCollection {
         old: String,
@@ -1286,6 +1357,15 @@ pub struct TodoSubtaskDrag {
     pub target_row: usize,
 }
 
+/// Mouse drag state for reordering sidebar collections vertically.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoCollectionDrag {
+    /// Collection entry being dragged (`Collection` or `RepoSubCollection`).
+    pub entry: SidebarEntry,
+    /// Hovered sibling entry index in `sidebar_entries()`.
+    pub target: usize,
+}
+
 pub struct TodoModule {
     pub store: TodoStore,
     /// Where to persist changes; `None` disables disk writes (used by tests).
@@ -1308,14 +1388,16 @@ pub struct TodoModule {
     /// render so mouse hit-testing matches the scrolled viewport.
     pub(super) board_scroll_col: TodoColumn,
     pub(super) board_scroll_offset: usize,
-    /// `Space` leader armed (nvim-style `<leader>`): next key runs a Todo action.
-    pub space_pending: bool,
     /// `g` motion prefix armed: `gg` jumps to the first entry.
     pub pending_g: bool,
     /// Case-insensitive substring filter applied to visible todo titles/tags/notes.
     pub filter: String,
     /// Active tag filter (exact, case-insensitive match against `TodoItem::tags`).
     pub tag_filter: Option<String>,
+    /// Archive time-range filter (only applied in `SidebarEntry::Archive`).
+    pub archive_time_filter: ArchiveTimeFilter,
+    /// Archive collection filter: `None` = all, `Some(Some(name))` = collection, `Some(None)` = uncategorized.
+    pub archive_collection_filter: Option<Option<String>>,
     /// Active mouse drag-and-drop operation.
     pub drag: Option<TodoDrag>,
     /// Last rendered body rect (used to translate mouse coordinates).
@@ -1339,8 +1421,15 @@ pub struct TodoModule {
     pub multi_anchor: Option<usize>,
     /// Todos whose inline subtask rows are collapsed (no extra display marks).
     pub collapsed_todos: Vec<u64>,
+    /// Repository collections whose nested sub-collections are collapsed in the sidebar.
+    pub collapsed_repos: BTreeSet<String>,
     /// Active mouse drag for inline subtask reordering.
     pub subtask_drag: Option<TodoSubtaskDrag>,
+    /// Active mouse drag for reordering sidebar collections.
+    pub collection_drag: Option<TodoCollectionDrag>,
+    /// Rendered sidebar rows as `(absolute_y, sidebar entry index)`; captured
+    /// during render so collection drag hit-testing matches what is on screen.
+    pub(super) sidebar_hit_rows: Vec<(u16, usize)>,
     /// Collection of the Git repository the app was started in (if any).
     /// All known repositories live in `store.repo_collections`.
     pub repo_collection: Option<String>,

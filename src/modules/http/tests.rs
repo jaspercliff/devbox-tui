@@ -1020,3 +1020,23 @@ fn test_leader_keys_open_external_editor_targets() {
     m.handle_key(ch('V'), &tx);
     assert!(matches!(rx.try_recv(), Ok(Action::OpenCode { .. })));
 }
+
+#[test]
+fn test_y_copies_response_error_when_request_failed() {
+    use crate::modules::utils::tools::{MSG_ERROR_COPIED, MSG_ERROR_COPY_FAILED_PREFIX};
+
+    let mut m = module_with_tree();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.focus = HttpFocus::Response;
+    m.response = None;
+    m.response_error = Some("connection refused".to_string());
+    m.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), &tx);
+    assert_eq!(m.response_error.as_deref(), Some("connection refused"));
+    match rx.try_recv() {
+        Ok(Action::Notify { message, .. }) => assert!(
+            message == MSG_ERROR_COPIED || message.starts_with(MSG_ERROR_COPY_FAILED_PREFIX),
+            "unexpected notification: {message}"
+        ),
+        other => panic!("expected copy notification, got {other:?}"),
+    }
+}

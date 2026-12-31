@@ -58,13 +58,14 @@ pub(super) fn render_modal(module: &TodoModule, frame: &mut Frame, area: Rect) {
             buffer,
             UI_EDIT_TODO_PLACEHOLDER,
         ),
-        TodoModal::NewCollection { buffer } => render_input_modal(
-            frame,
-            area,
-            UI_NEW_COLLECTION_TITLE,
-            buffer,
-            UI_NEW_COLLECTION_PLACEHOLDER,
-        ),
+        TodoModal::NewCollection { buffer, repo } => {
+            let title = if repo.is_some() {
+                UI_NEW_SUB_COLLECTION_TITLE
+            } else {
+                UI_NEW_COLLECTION_TITLE
+            };
+            render_input_modal(frame, area, title, buffer, UI_NEW_COLLECTION_PLACEHOLDER)
+        }
         TodoModal::RenameCollection { buffer, .. } => render_input_modal(
             frame,
             area,

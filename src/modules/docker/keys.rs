@@ -241,7 +241,7 @@ impl DockerModule {
                     KeyCode::Backspace | KeyCode::Char('h') | KeyCode::Left => {
                         self.browser_parent(tx);
                     }
-                    KeyCode::Char('v') | KeyCode::Char(' ') => self.browser_toggle_mark(),
+                    KeyCode::Char('v') => self.browser_toggle_mark(),
                     KeyCode::Char('V') => self.browser_mark_all(),
                     KeyCode::Char('y') => self.browser_start_copy(tx),
                     KeyCode::Char('/') => {

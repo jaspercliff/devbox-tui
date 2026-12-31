@@ -68,6 +68,45 @@ fn test_filter_in_archive_view() {
     assert_eq!(m.visible_items().len(), 2);
 }
 
+#[test]
+fn test_archive_time_and_collection_filters() {
+    let today_stamp = format!("{} 10:00", format_due(today_date()));
+    let old_stamp = "2020-01-01 10:00".to_string();
+
+    let mut a = item_in(1, "today api", TodoStatus::Done, "work");
+    a.archived_at = Some(today_stamp);
+    let mut b = item_in(2, "old docs", TodoStatus::Done, "docs");
+    b.archived_at = Some(old_stamp);
+    let mut c = item(3, "uncat old", TodoStatus::Done);
+    c.archived_at = Some("2020-01-02 10:00".to_string());
+
+    let (mut m, tx, _rx) = module_with(vec![a, b, c]);
+    m.toggle_archive_view();
+    assert_eq!(m.visible_items().len(), 3);
+
+    // Cycle time filter: All -> Today
+    m.handle_key(key(KeyCode::Char('F')), &tx);
+    assert_eq!(m.archive_time_filter, ArchiveTimeFilter::Today);
+    assert_eq!(m.visible_items().len(), 1);
+    assert_eq!(m.visible_items()[0].id, 1);
+
+    // Esc clears time filter
+    m.handle_key(key(KeyCode::Esc), &tx);
+    assert_eq!(m.archive_time_filter, ArchiveTimeFilter::All);
+    assert_eq!(m.visible_items().len(), 3);
+
+    // Cycle collection filter: All -> @docs
+    m.handle_key(key(KeyCode::Char('O')), &tx);
+    assert_eq!(m.visible_items().len(), 1);
+    assert_eq!(m.visible_items()[0].id, 2);
+
+    // Search token `archived:today` & `in:work`
+    m.handle_key(key(KeyCode::Esc), &tx);
+    m.apply_filter("archived:today in:work".to_string());
+    assert_eq!(m.visible_items().len(), 1);
+    assert_eq!(m.visible_items()[0].id, 1);
+}
+
 // ── New feature tests: tags, repeat reminders, drag ordering, markdown export ──
 
 #[test]
@@ -160,25 +199,25 @@ fn test_recurring_reminder_advances_to_next_occurrence() {
 }
 
 #[test]
-fn test_cycle_reminder_repeat_with_shift_r_key() {
+fn test_cycle_reminder_repeat_with_c_key() {
     let (mut m, tx, _rx) = module_with(vec![item(1, "task", TodoStatus::Todo)]);
-    leader(&mut m, 'R', &tx);
+    action(&mut m, 'C', &tx);
     assert_eq!(m.store.items[0].remind_repeat, Some(ReminderRepeat::Daily));
     // Setting a repeat with no prior reminder seeds a future reminder time.
     assert!(m.store.items[0].remind_at.is_some());
-    leader(&mut m, 'R', &tx);
+    action(&mut m, 'C', &tx);
     assert_eq!(
         m.store.items[0].remind_repeat,
         Some(ReminderRepeat::Weekdays)
     );
-    leader(&mut m, 'R', &tx);
+    action(&mut m, 'C', &tx);
     assert_eq!(m.store.items[0].remind_repeat, Some(ReminderRepeat::Weekly));
-    leader(&mut m, 'R', &tx);
+    action(&mut m, 'C', &tx);
     assert_eq!(
         m.store.items[0].remind_repeat,
         Some(ReminderRepeat::Monthly)
     );
-    leader(&mut m, 'R', &tx);
+    action(&mut m, 'C', &tx);
     assert_eq!(m.store.items[0].remind_repeat, None);
 }
 
@@ -219,7 +258,7 @@ fn test_reorder_within_and_across_columns() {
     assert_eq!(done.status, TodoStatus::Done);
     assert!(done.completed_at.is_some());
 
-    // Keyboard vertical reordering via Space + j (needs >= 2 items in the column).
+    // Keyboard vertical reordering via direct `J` (needs >= 2 items in the column).
     let (mut m, tx, _rx) = module_with(vec![
         item(10, "k1", TodoStatus::Todo),
         item(11, "k2", TodoStatus::Todo),
@@ -227,8 +266,7 @@ fn test_reorder_within_and_across_columns() {
     m.board_column = TodoColumn::Todo;
     m.board_selected = 0;
     let first_before = m.column_items(TodoColumn::Todo)[0].id;
-    m.handle_key(key(KeyCode::Char(' ')), &tx);
-    m.handle_key(key(KeyCode::Char('j')), &tx);
+    m.handle_key(key(KeyCode::Char('J')), &tx);
     let second_after = m.column_items(TodoColumn::Todo)[1].id;
     assert_eq!(first_before, second_after);
 }

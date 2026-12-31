@@ -41,6 +41,7 @@ src/
     docker/        容器 / 镜像 / 网络 / 卷 / Compose 项目 / Prune / 文件浏览器 / 后端连接 / 运行表单
     http/          请求构建、OpenCollection YAML 工作区（含父目录聚合）、环境、历史
     git/           六视图、两栏/三栏 Diff 对比、目录分组、行级暂存 / blame、交互式 rebase、worktree / 多仓库、Stash / 冲突
+    github/        异步 gh CLI 客户端、Summary（首页贡献热力图）/ Pulls / Issues / Actions 视图、详情面板与确认 / 输入 / 日志弹窗
     utils/         JSON / Base64 / Diff / JWT / KillPort
 ```
 

@@ -5,7 +5,9 @@ use ratatui::{
     text::{Line, Span},
     widgets::{List, ListItem, Paragraph},
 };
+use unicode_width::UnicodeWidthStr;
 
+use super::super::client::{BranchKind, LogRefSide};
 use super::super::compare::{FileRow, basename, build_status_file_rows};
 use super::super::{GitFocus, GitInputMode, GitModule, GitSubTab, click_kind, constants::*};
 use super::blame::blame_lines;
@@ -14,12 +16,15 @@ use super::graph::graph_list_item;
 use super::hunk::hunk_stage_lines;
 use super::log::render_log_detail;
 use super::modals::{
-    render_commit_modal, render_confirm_simple_modal, render_conflict_edit_modal,
-    render_conflict_modal, render_discard_modal, render_drop_stash_modal, render_filter_modal,
-    render_interactive_rebase_modal, render_new_branch_modal, render_new_worktree_modal,
-    render_prompt_modal, render_remove_worktree_modal, render_reset_menu_modal,
-    render_reword_modal, render_stash_modal, render_viewer_modal,
+    render_auth_error_modal, render_branch_error_modal, render_commit_modal,
+    render_confirm_simple_modal, render_conflict_edit_modal, render_conflict_modal,
+    render_discard_modal, render_drop_stash_modal, render_filter_modal,
+    render_interactive_rebase_modal, render_new_branch_modal, render_new_choice_modal,
+    render_new_worktree_modal, render_prompt_modal, render_remove_worktree_and_delete_branch_modal,
+    render_remove_worktree_modal, render_reset_menu_modal, render_reword_modal, render_stash_modal,
+    render_viewer_modal, render_worktree_error_modal,
 };
+use super::text::sanitize_line;
 use crate::click::{self, Click};
 use crate::theme;
 
@@ -61,19 +66,11 @@ pub fn render_git(module: &mut GitModule, frame: &mut Frame, area: Rect) {
 
     render_header(module, frame, chunks[0]);
 
-    let (sidebar_percent, detail_percent) = if module.sub_tab == GitSubTab::Log {
-        (
-            CMP_LAYOUT_LOG_SIDEBAR_PERCENT,
-            CMP_LAYOUT_LOG_DETAIL_PERCENT,
-        )
-    } else {
-        (CMP_LAYOUT_SIDEBAR_PERCENT, CMP_LAYOUT_DETAIL_PERCENT)
-    };
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(sidebar_percent),
-            Constraint::Percentage(detail_percent),
+            Constraint::Percentage(CMP_LAYOUT_SIDEBAR_PERCENT),
+            Constraint::Percentage(CMP_LAYOUT_DETAIL_PERCENT),
         ])
         .split(chunks[1]);
 
@@ -119,6 +116,7 @@ pub fn render_git(module: &mut GitModule, frame: &mut Frame, area: Rect) {
         GitInputMode::NewBranchPrompt { buffer } => {
             render_new_branch_modal(frame, area, buffer, module.ai_pending)
         }
+        GitInputMode::NewChoiceMenu => render_new_choice_modal(frame, area),
         GitInputMode::ConfirmDiscard { path, .. } => render_discard_modal(frame, area, path),
         GitInputMode::ConfirmDropStash { index } => render_drop_stash_modal(frame, area, *index),
         GitInputMode::ConflictMenu { path } => render_conflict_modal(
@@ -139,8 +137,24 @@ pub fn render_git(module: &mut GitModule, frame: &mut Frame, area: Rect) {
         GitInputMode::NewWorktreePrompt { buffer } => {
             render_new_worktree_modal(frame, area, buffer)
         }
-        GitInputMode::ConfirmRemoveWorktree { path } => {
-            render_remove_worktree_modal(frame, area, path)
+        GitInputMode::ConfirmRemoveWorktree {
+            path,
+            branch,
+            unmerged,
+        } => render_remove_worktree_modal(frame, area, path, branch.as_deref(), *unmerged),
+        GitInputMode::ConfirmRemoveWorktreeAndDeleteBranch {
+            path,
+            branch,
+            unmerged,
+        } => render_remove_worktree_and_delete_branch_modal(frame, area, branch, path, *unmerged),
+        GitInputMode::WorktreeError { path, reason } => {
+            render_worktree_error_modal(frame, area, path, reason)
+        }
+        GitInputMode::BranchError { branch, reason } => {
+            render_branch_error_modal(frame, area, branch, reason)
+        }
+        GitInputMode::AuthError { subject, reason } => {
+            render_auth_error_modal(frame, area, subject, reason)
         }
         GitInputMode::FilterPrompt { target, buffer } => {
             render_filter_modal(frame, area, *target, buffer)
@@ -217,6 +231,79 @@ fn display_width(s: &str) -> u16 {
         .sum::<usize>() as u16
 }
 
+fn char_width(c: char) -> u16 {
+    if c.is_ascii() { 1 } else { 2 }
+}
+
+/// Shorten `text` to at most `max_width` terminal cells, eliding its middle
+/// with `…`. Path-like values keep the leading namespace and the trailing
+/// segments (which is what distinguishes long branch names sharing a prefix).
+pub(super) fn truncate_middle(text: &str, max_width: u16) -> String {
+    if display_width(text) <= max_width {
+        return text.to_string();
+    }
+    let ellipsis_width = display_width(TRUNCATION_ELLIPSIS);
+    if max_width < ellipsis_width {
+        return String::new();
+    }
+    let budget = (max_width - ellipsis_width) as usize;
+    let chars: Vec<char> = text.chars().collect();
+
+    // Head: about a third of the budget, ending at a path separator when
+    // possible so the first namespace stays intact.
+    let head_target = budget / 3;
+    let mut head_end = 0usize;
+    let mut head_used = 0usize;
+    for (idx, &c) in chars.iter().enumerate() {
+        let w = char_width(c) as usize;
+        if head_used + w > head_target {
+            break;
+        }
+        head_used += w;
+        head_end = idx + 1;
+    }
+    if let Some(pos) = chars[..head_end]
+        .iter()
+        .rposition(|&c| c == TREE_PATH_SEPARATOR)
+    {
+        head_end = pos + 1;
+        head_used = chars[..head_end]
+            .iter()
+            .map(|&c| char_width(c) as usize)
+            .sum();
+    }
+
+    // Tail: use the remaining budget, then drop a partially cut leading
+    // segment so the visible part starts at a separator.
+    let tail_target = budget.saturating_sub(head_used);
+    let mut tail_start = chars.len();
+    let mut tail_used = 0usize;
+    for idx in (0..chars.len()).rev() {
+        if idx < head_end {
+            break;
+        }
+        let w = char_width(chars[idx]) as usize;
+        if tail_used + w > tail_target {
+            break;
+        }
+        tail_used += w;
+        tail_start = idx;
+    }
+    let rel = chars[tail_start..]
+        .iter()
+        .position(|&c| c == TREE_PATH_SEPARATOR)
+        .unwrap_or(0);
+    if rel > 0 {
+        tail_start += rel;
+    }
+
+    let mut out = String::new();
+    out.extend(&chars[..head_end]);
+    out.push_str(TRUNCATION_ELLIPSIS);
+    out.extend(&chars[tail_start..]);
+    out
+}
+
 fn pill(label: &str, active: bool) -> Span<'static> {
     Span::styled(format!(" {label} "), theme::pill_style(active))
 }
@@ -262,6 +349,19 @@ fn render_header(module: &GitModule, frame: &mut Frame, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
     );
+    if module.remote_busy.is_some() {
+        push_styled(&mut spans, &mut cursor, Span::raw(" "));
+        let frame = GIT_SPINNER_FRAMES[module.spinner_frame % GIT_SPINNER_FRAMES.len()];
+        let label = format!(" {frame} ");
+        cursor = cursor.saturating_add(UnicodeWidthStr::width(label.as_str()) as u16);
+        spans.push(Span::styled(
+            label,
+            Style::default()
+                .bg(theme::yellow())
+                .fg(theme::bg())
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     if let Some(fetched) = &module.last_fetch {
         push_styled(&mut spans, &mut cursor, Span::raw(" "));
         push_styled(
@@ -379,6 +479,37 @@ pub(super) fn list_title(
     Line::from(spans)
 }
 
+/// Right-aligned Log panel title: current ref side plus the `v` toggle hint.
+fn log_ref_hint(side: LogRefSide) -> Line<'static> {
+    let text = if side.is_remote() {
+        LOG_REF_HINT_REMOTE
+    } else {
+        LOG_REF_HINT_LOCAL
+    };
+    Line::from(Span::styled(
+        text.to_string(),
+        Style::default()
+            .bg(theme::bg_highlight())
+            .fg(theme::fg_muted())
+            .add_modifier(Modifier::BOLD),
+    ))
+    .right_aligned()
+}
+
+/// Empty-state hint for the Log list, taking scope / ref side into account.
+fn log_empty_hint(module: &GitModule, graph: bool) -> &'static str {
+    if !module.log_filter.is_empty() {
+        return MSG_FILTER_EMPTY;
+    }
+    match &module.log_scope {
+        super::super::client::LogScope::Reflog => MSG_REFLOG_EMPTY,
+        super::super::client::LogScope::FileHistory(_) => MSG_FILE_HISTORY_EMPTY,
+        _ if module.log_ref_side.is_remote() => LOG_EMPTY_REMOTE_HINT,
+        _ if graph => LOG_EMPTY_GRAPH_HINT,
+        _ => LOG_EMPTY_LIST_HINT,
+    }
+}
+
 pub(super) fn empty_hint(text: &str) -> ListItem<'static> {
     ListItem::new(vec![
         Line::from(""),
@@ -459,6 +590,12 @@ fn render_list_for_tab(
             } else {
                 rows.iter()
                     .map(|row| match row {
+                        FileRow::Section { label } => ListItem::new(Line::from(Span::styled(
+                            format!("{FILE_SECTION_PREFIX}{label}{FILE_SECTION_SUFFIX}"),
+                            Style::default()
+                                .fg(theme::magenta())
+                                .add_modifier(Modifier::BOLD),
+                        ))),
                         FileRow::Dir {
                             path,
                             depth,
@@ -576,6 +713,7 @@ fn render_list_for_tab(
             frame.render_stateful_widget(list, area, &mut module.file_state);
         }
         GitSubTab::Branches => {
+            let inner_width = area.width.saturating_sub(2);
             let rows = if module.branch_rows.is_empty() {
                 super::super::compare::build_branch_rows(&module.branches, &module.branch_filter)
             } else {
@@ -605,62 +743,99 @@ fn render_list_for_tab(
                             let Some(b) = module.branches.get(*idx) else {
                                 return ListItem::new(Line::from(""));
                             };
+                            let track = if b.ahead > 0 || b.behind > 0 {
+                                format!(
+                                    " {}{} {}{}",
+                                    BRANCH_AHEAD_MARK, b.ahead, BRANCH_BEHIND_MARK, b.behind
+                                )
+                            } else {
+                                String::new()
+                            };
+                            let gone = if b.gone {
+                                format!(" ({BRANCH_GONE_LABEL})")
+                            } else {
+                                String::new()
+                            };
+                            let in_worktree = b.kind == BranchKind::Local
+                                && !b.is_current
+                                && module
+                                    .worktrees
+                                    .iter()
+                                    .any(|w| !w.is_bare && !w.is_current && w.branch == b.name);
+                            let worktree_mark = if in_worktree {
+                                BRANCH_WORKTREE_SUFFIX
+                            } else {
+                                ""
+                            };
+                            let (prefix, trailing_width) = if b.is_current {
+                                (
+                                    BRANCH_ROW_CURRENT_PREFIX,
+                                    display_width(BRANCH_CURRENT_GAP)
+                                        .saturating_add(display_width(BRANCH_CURRENT_TAG))
+                                        .saturating_add(display_width(&track)),
+                                )
+                            } else {
+                                (
+                                    BRANCH_ROW_IDLE_PREFIX,
+                                    display_width(worktree_mark)
+                                        .saturating_add(display_width(&track))
+                                        .saturating_add(display_width(&gone)),
+                                )
+                            };
+                            let name_width = inner_width
+                                .saturating_sub(display_width(prefix))
+                                .saturating_sub(trailing_width);
+                            let name = truncate_middle(&b.name, name_width);
                             if b.is_current {
                                 let mut spans = vec![
                                     Span::styled(
-                                        " ● ",
+                                        prefix,
                                         Style::default()
                                             .fg(theme::green())
                                             .add_modifier(Modifier::BOLD),
                                     ),
                                     Span::styled(
-                                        b.name.clone(),
+                                        name,
                                         Style::default()
                                             .fg(theme::green())
                                             .add_modifier(Modifier::BOLD),
                                     ),
-                                    Span::raw(" "),
+                                    Span::raw(BRANCH_CURRENT_GAP),
                                     Span::styled(
-                                        " current ",
+                                        BRANCH_CURRENT_TAG,
                                         Style::default()
                                             .bg(theme::green())
                                             .fg(theme::bg())
                                             .add_modifier(Modifier::BOLD),
                                     ),
                                 ];
-                                if b.ahead > 0 || b.behind > 0 {
+                                if !track.is_empty() {
                                     spans.push(Span::styled(
-                                        format!(
-                                            " {}{} {}{}",
-                                            BRANCH_AHEAD_MARK,
-                                            b.ahead,
-                                            BRANCH_BEHIND_MARK,
-                                            b.behind
-                                        ),
+                                        track,
                                         Style::default().fg(theme::yellow()),
                                     ));
                                 }
                                 ListItem::new(Line::from(spans))
                             } else {
                                 let mut spans = vec![
-                                    Span::styled("   ", Style::default()),
-                                    Span::styled(b.name.clone(), Style::default().fg(theme::fg())),
+                                    Span::styled(prefix, Style::default()),
+                                    Span::styled(name, Style::default().fg(theme::fg())),
                                 ];
-                                if b.ahead > 0 || b.behind > 0 {
+                                if !worktree_mark.is_empty() {
                                     spans.push(Span::styled(
-                                        format!(
-                                            " {}{} {}{}",
-                                            BRANCH_AHEAD_MARK,
-                                            b.ahead,
-                                            BRANCH_BEHIND_MARK,
-                                            b.behind
-                                        ),
+                                        worktree_mark,
+                                        Style::default().fg(theme::cyan()),
+                                    ));
+                                }
+                                if !track.is_empty() {
+                                    spans.push(Span::styled(
+                                        track,
                                         Style::default().fg(theme::yellow()),
                                     ));
                                 }
-                                if b.gone {
+                                if !gone.is_empty() {
                                     spans.push(Span::styled(
-                                        format!(" ({BRANCH_GONE_LABEL})"),
+                                        gone,
                                         Style::default().fg(theme::red()),
                                     ));
                                 }
@@ -725,11 +900,7 @@ fn render_list_for_tab(
                     tab.index(),
                 );
                 let items: Vec<ListItem> = if module.graph.is_empty() {
-                    vec![empty_hint(if !module.log_filter.is_empty() {
-                        MSG_FILTER_EMPTY
-                    } else {
-                        LOG_EMPTY_GRAPH_HINT
-                    })]
+                    vec![empty_hint(log_empty_hint(module, true))]
                 } else {
                     let graph_width = module
                         .graph
@@ -745,73 +916,72 @@ fn render_list_for_tab(
                         .collect()
                 };
                 let list = List::new(items)
-                    .block(theme::panel_block(active).title(list_title(
-                        ICON_GRAPH,
-                        TITLE_LOG_GRAPH,
-                        module.graph.len(),
-                        theme::magenta(),
-                        extra,
-                    )))
+                    .block(
+                        theme::panel_block(active)
+                            .title(list_title(
+                                ICON_GRAPH,
+                                TITLE_LOG_GRAPH,
+                                module.graph.len(),
+                                theme::magenta(),
+                                extra,
+                            ))
+                            .title_top(log_ref_hint(module.log_ref_side)),
+                    )
                     .highlight_style(theme::highlight_row_style());
                 frame.render_stateful_widget(list, area, &mut module.graph_state);
             } else {
-                // Each commit entry is two lines tall.
+                // Each commit entry is one line tall; overflow is clipped.
                 add_list_row_hits(
                     area,
                     module.commit_state.selected(),
                     module.commits.len(),
-                    2,
+                    1,
                     tab.index(),
                 );
                 let items: Vec<ListItem> = if module.commits.is_empty() {
-                    vec![empty_hint(if !module.log_filter.is_empty() {
-                        MSG_FILTER_EMPTY
-                    } else if matches!(module.log_scope, super::super::client::LogScope::Reflog) {
-                        MSG_REFLOG_EMPTY
-                    } else if matches!(
-                        module.log_scope,
-                        super::super::client::LogScope::FileHistory(_)
-                    ) {
-                        MSG_FILE_HISTORY_EMPTY
-                    } else {
-                        LOG_EMPTY_LIST_HINT
-                    })]
+                    vec![empty_hint(log_empty_hint(module, false))]
                 } else {
                     module
                         .commits
                         .iter()
                         .map(|c| {
-                            ListItem::new(vec![
-                                Line::from(vec![
-                                    Span::styled(
-                                        format!(" {} ", c.hash),
-                                        Style::default()
-                                            .bg(theme::bg_highlight())
-                                            .fg(theme::yellow())
-                                            .add_modifier(Modifier::BOLD),
+                            ListItem::new(Line::from(vec![
+                                Span::styled(
+                                    format!(" {} ", c.hash),
+                                    Style::default()
+                                        .bg(theme::bg_highlight())
+                                        .fg(theme::yellow())
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(
+                                    format!(" {}", sanitize_line(&c.subject)),
+                                    Style::default().fg(theme::fg()),
+                                ),
+                                Span::styled(
+                                    format!(
+                                        "{LOG_LIST_META_GAP}{}{COMMIT_HEADER_META_SEP}{} ",
+                                        sanitize_line(&c.author),
+                                        c.date
                                     ),
-                                    Span::styled(
-                                        format!(" {}", c.subject),
-                                        Style::default().fg(theme::fg()),
-                                    ),
-                                ]),
-                                Line::from(Span::styled(
-                                    format!("   {} · {} ", c.author, c.date),
                                     Style::default().fg(theme::fg_muted()),
-                                )),
-                            ])
+                                ),
+                            ]))
                         })
                         .collect()
                 };
 
                 let list = List::new(items)
-                    .block(theme::panel_block(active).title(list_title(
-                        ICON_LOG_LIST,
-                        TITLE_LOG_LIST,
-                        module.commits.len(),
-                        theme::magenta(),
-                        extra,
-                    )))
+                    .block(
+                        theme::panel_block(active)
+                            .title(list_title(
+                                ICON_LOG_LIST,
+                                TITLE_LOG_LIST,
+                                module.commits.len(),
+                                theme::magenta(),
+                                extra,
+                            ))
+                            .title_top(log_ref_hint(module.log_ref_side)),
+                    )
                     .highlight_style(theme::highlight_row_style());
 
                 frame.render_stateful_widget(list, area, &mut module.commit_state);
@@ -842,7 +1012,7 @@ fn render_list_for_tab(
                                     .add_modifier(Modifier::BOLD),
                             ),
                             Span::styled(
-                                format!(" {}", s.message),
+                                format!(" {}", sanitize_line(&s.message)),
                                 Style::default().fg(if i == 0 {
                                     theme::fg()
                                 } else {
@@ -898,6 +1068,14 @@ fn render_list_for_tab(
                             })
                             .add_modifier(Modifier::BOLD),
                     ));
+                    if w.unmerged {
+                        spans.push(Span::styled(
+                            LABEL_WORKTREE_UNMERGED,
+                            Style::default()
+                                .fg(theme::orange())
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    }
                     spans.push(Span::styled(
                         w.path.clone(),
                         Style::default().fg(theme::fg()),
@@ -1040,7 +1218,11 @@ fn render_inline_blame(module: &mut GitModule, frame: &mut Frame, area: Rect) {
         .map(|l| {
             format!(
                 "{INLINE_BLAME_PREFIX}{}{INLINE_BLAME_SEP}{}{INLINE_BLAME_SEP}{}{INLINE_BLAME_SEP}{}{INLINE_BLAME_SEP}{}",
-                l.hash, l.author, l.date, l.line_no, l.summary
+                l.hash,
+                sanitize_line(&l.author),
+                l.date,
+                l.line_no,
+                sanitize_line(&l.summary)
             )
         })
         .unwrap_or_else(|| format!("{INLINE_BLAME_PREFIX}{INLINE_BLAME_EMPTY}"));
@@ -1164,7 +1346,7 @@ fn render_commit_box(module: &mut GitModule, frame: &mut Frame, area: Rect) {
             .split('\n')
             .map(|line| {
                 Line::from(Span::styled(
-                    line.to_string(),
+                    sanitize_line(line),
                     Style::default().fg(theme::fg()),
                 ))
             })
@@ -1303,7 +1485,11 @@ fn render_detail_body(module: &mut GitModule, frame: &mut Frame, area: Rect) {
     let mut old_file = false;
     let mut new_file = false;
     for l in visible {
-        lines.push(highlight_diff_line(l, &mut old_file, &mut new_file));
+        lines.push(highlight_diff_line(
+            &sanitize_line(l),
+            &mut old_file,
+            &mut new_file,
+        ));
     }
     let max_width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
     module.set_detail_viewport(

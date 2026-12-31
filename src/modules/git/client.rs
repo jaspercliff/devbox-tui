@@ -3,15 +3,17 @@ use std::sync::{Mutex, OnceLock};
 
 use tokio::process::Command;
 
+use crate::cli_trace;
+
 use super::{
     blame::{BlameLine, parse_blame_porcelain},
-    compare::ConflictSides,
+    compare::{ConflictChoice, ConflictSides, resolve_all_conflict_hunks},
     constants::*,
     editor::{message_editor_command, sequence_editor_command},
     graph::{GraphRow, parse_graph_log},
     hunk::{DiffFile, parse_diff_files},
     rebase::{RebaseTodoItem, encode_editor_queue, parse_todo_log, render_todo_script},
-    worktree::{WorktreeItem, parse_worktree_list},
+    worktree::{WorktreeItem, apply_merged_branches, parse_worktree_list},
 };
 
 static REPO_DIR: OnceLock<Mutex<PathBuf>> = OnceLock::new();
@@ -58,6 +60,7 @@ pub fn is_git_repo(path: &Path) -> bool {
     let output = std::process::Command::new(GIT_BIN)
         .current_dir(path)
         .args(CMD_TOPLEVEL)
+        .envs(GIT_NON_INTERACTIVE_ENV)
         .output();
     output.is_ok_and(|o| o.status.success())
 }
@@ -69,6 +72,7 @@ fn repo_root_in(dir: &Path) -> Option<PathBuf> {
     let output = std::process::Command::new(GIT_BIN)
         .current_dir(dir)
         .args(CMD_TOPLEVEL)
+        .envs(GIT_NON_INTERACTIVE_ENV)
         .output()
         .ok()?;
     if !output.status.success() {
@@ -191,6 +195,106 @@ impl GitBranchItem {
     }
 }
 
+/// One configured git remote with its fetch and (optional) distinct push URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitRemoteItem {
+    pub name: String,
+    pub url: String,
+    pub push_url: Option<String>,
+}
+
+/// Parse `git remote -v` output into fetch URLs plus differing push URLs.
+pub fn parse_remotes(output: &str) -> Vec<GitRemoteItem> {
+    let mut remotes: Vec<GitRemoteItem> = Vec::new();
+    let mut pushes: Vec<(String, String)> = Vec::new();
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(name) = parts.next() else { continue };
+        let Some(url) = parts.next() else { continue };
+        let kind = parts.next().unwrap_or("");
+        if kind == REMOTE_PUSH_TOKEN {
+            pushes.push((name.to_string(), url.to_string()));
+            continue;
+        }
+        if kind != REMOTE_FETCH_TOKEN {
+            continue;
+        }
+        if let Some(existing) = remotes.iter_mut().find(|r| r.name == name) {
+            existing.url = url.to_string();
+        } else {
+            remotes.push(GitRemoteItem {
+                name: name.to_string(),
+                url: url.to_string(),
+                push_url: None,
+            });
+        }
+    }
+    for (name, push_url) in pushes {
+        if let Some(remote) = remotes.iter_mut().find(|r| r.name == name) {
+            if push_url != remote.url {
+                remote.push_url = Some(push_url);
+            }
+        } else {
+            remotes.push(GitRemoteItem {
+                name,
+                url: push_url,
+                push_url: None,
+            });
+        }
+    }
+    remotes
+}
+
+/// Find the remote that owns a remote-tracking branch such as `origin/main`.
+pub fn remote_for_branch<'a>(
+    remotes: &'a [GitRemoteItem],
+    branch: &str,
+) -> Option<&'a GitRemoteItem> {
+    remotes
+        .iter()
+        .filter(|remote| {
+            branch
+                .strip_prefix(&remote.name)
+                .is_some_and(|rest| rest.starts_with(REMOTE_SCP_PATH_SEP))
+        })
+        .max_by_key(|remote| remote.name.len())
+}
+
+fn is_scp_style_remote(url: &str) -> bool {
+    if url.contains(REMOTE_URL_SCHEME_SEP) {
+        return false;
+    }
+    let Some(colon) = url.find(REMOTE_SCP_HOST_SEP) else {
+        return false;
+    };
+    let Some(at) = url.find(REMOTE_SCP_USER_SEP) else {
+        return false;
+    };
+    at < colon && !url[..colon].contains(REMOTE_SCP_PATH_SEP)
+}
+
+/// Human-readable transport protocol inferred from a remote URL.
+pub fn remote_protocol_label(url: &str) -> &'static str {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with(REMOTE_URL_SSH)
+        || lower.starts_with(REMOTE_URL_SSH_GIT)
+        || lower.starts_with(REMOTE_URL_GIT_SSH)
+        || is_scp_style_remote(url)
+    {
+        REMOTE_PROTOCOL_SSH
+    } else if lower.starts_with(REMOTE_URL_HTTPS) {
+        REMOTE_PROTOCOL_HTTPS
+    } else if lower.starts_with(REMOTE_URL_HTTP) {
+        REMOTE_PROTOCOL_HTTP
+    } else if lower.starts_with(REMOTE_URL_GIT) {
+        REMOTE_PROTOCOL_GIT
+    } else if lower.starts_with(REMOTE_URL_FILE) {
+        REMOTE_PROTOCOL_LOCAL
+    } else {
+        REMOTE_PROTOCOL_OTHER
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitCommitItem {
     pub hash: String,
@@ -236,6 +340,7 @@ pub struct GitSnapshot {
     pub branch: String,
     pub files: Vec<GitStatusItem>,
     pub branches: Vec<GitBranchItem>,
+    pub remotes: Vec<GitRemoteItem>,
     pub commits: Vec<GitCommitItem>,
     pub graph: Vec<GraphRow>,
     pub worktrees: Vec<WorktreeItem>,
@@ -249,6 +354,28 @@ pub struct GitSnapshot {
     pub behind: usize,
     /// Human-readable age of `.git/FETCH_HEAD`, when it exists.
     pub last_fetch: Option<String>,
+}
+
+/// Which refs the Log view lists when scoped to all branches: local
+/// branches / tags / HEAD, or remote-tracking branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogRefSide {
+    #[default]
+    Local,
+    Remote,
+}
+
+impl LogRefSide {
+    pub fn is_remote(self) -> bool {
+        matches!(self, Self::Remote)
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Local => Self::Remote,
+            Self::Remote => Self::Local,
+        }
+    }
 }
 
 /// Which commits the Log view loads (IDEA's branch / user / path scopes).
@@ -337,15 +464,33 @@ async fn run_git(args: &[&str]) -> Result<String, String> {
     run_git_in(&repo_dir(), args).await
 }
 
-async fn run_git_args(args: &[String]) -> Result<String, String> {
+async fn run_git_args_quiet(args: &[String]) -> Result<String, String> {
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_git(&refs).await
+    run_git_quiet(&refs).await
 }
 
 async fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+    run_git_in_with(dir, args, true).await
+}
+
+/// Internal refresh / status queries run without the CLI preview popup so
+/// they never overwrite the user-facing action command (e.g. `git pull`).
+async fn run_git_quiet(args: &[&str]) -> Result<String, String> {
+    run_git_in_with(&repo_dir(), args, false).await
+}
+
+async fn run_git_in_quiet(dir: &Path, args: &[&str]) -> Result<String, String> {
+    run_git_in_with(dir, args, false).await
+}
+
+async fn run_git_in_with(dir: &Path, args: &[&str], report: bool) -> Result<String, String> {
+    if report {
+        cli_trace::report(GIT_BIN, args);
+    }
     let out = Command::new(GIT_BIN)
         .current_dir(dir)
         .args(args)
+        .envs(GIT_NON_INTERACTIVE_ENV)
         .output()
         .await
         .map_err(|e| format!("{ERR_GIT_LAUNCH}{e}"))?;
@@ -354,9 +499,11 @@ async fn run_git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 async fn run_git_stdin(args: &[&str], input: &str) -> Result<String, String> {
     use tokio::io::AsyncWriteExt;
+    cli_trace::report(GIT_BIN, args);
     let mut child = Command::new(GIT_BIN)
         .current_dir(repo_dir())
         .args(args)
+        .envs(GIT_NON_INTERACTIVE_ENV)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -376,8 +523,11 @@ async fn run_git_stdin(args: &[&str], input: &str) -> Result<String, String> {
 }
 
 async fn run_git_env(args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+    cli_trace::report(GIT_BIN, args);
     let mut cmd = Command::new(GIT_BIN);
-    cmd.current_dir(repo_dir()).args(args);
+    cmd.current_dir(repo_dir())
+        .args(args)
+        .envs(GIT_NON_INTERACTIVE_ENV);
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -386,6 +536,31 @@ async fn run_git_env(args: &[&str], env: &[(&str, &str)]) -> Result<String, Stri
         .await
         .map_err(|e| format!("{ERR_GIT_LAUNCH}{e}"))?;
     finish_output(out)
+}
+
+/// Turn a git authentication failure into a modal subject and a multilingual
+/// hint plus the raw git error; returns `None` for unrelated failures.
+pub fn auth_failure_details(err: &str) -> Option<(String, String)> {
+    if !AUTH_ERROR_MARKERS.iter().any(|marker| err.contains(marker)) {
+        return None;
+    }
+    let remote = auth_remote_from_error(err);
+    let (subject, hint) = match remote {
+        Some(url) => (
+            url.to_string(),
+            MSG_AUTH_HINT_WITH_REMOTE.replace(PH_REMOTE, url),
+        ),
+        None => (MSG_AUTH_SUBJECT.to_string(), MSG_AUTH_HINT.to_string()),
+    };
+    Some((subject, format!("{hint}\n{err}")))
+}
+
+fn auth_remote_from_error(err: &str) -> Option<&str> {
+    let start = err.find(AUTH_REMOTE_FOR_MARKER)? + AUTH_REMOTE_FOR_MARKER.len();
+    let rest = &err[start..];
+    let end = rest.find(AUTH_REMOTE_END)?;
+    let remote = &rest[..end];
+    (!remote.is_empty()).then_some(remote)
 }
 
 fn finish_output(out: std::process::Output) -> Result<String, String> {
@@ -493,6 +668,17 @@ fn parse_local_branch_refs(output: &str) -> Vec<GitBranchItem> {
         .collect()
 }
 
+/// True for automated pull-request branches (e.g. `origin/dependabot/...`)
+/// that should not clutter the Branches list.
+fn is_ignored_remote_branch(short_ref: &str) -> bool {
+    let branch = short_ref
+        .split_once(TREE_PATH_SEPARATOR)
+        .map_or(short_ref, |(_, branch)| branch);
+    IGNORED_REMOTE_BRANCH_PREFIXES
+        .iter()
+        .any(|prefix| branch.starts_with(prefix))
+}
+
 fn parse_remote_branch_refs(output: &str) -> Vec<GitBranchItem> {
     output
         .lines()
@@ -500,7 +686,11 @@ fn parse_remote_branch_refs(output: &str) -> Vec<GitBranchItem> {
             let mut fields = line.split(REF_FIELD_SEP);
             let name = fields.next()?.trim();
             let symref = fields.next().unwrap_or("").trim();
-            if name.is_empty() || !symref.is_empty() || name.ends_with(REMOTE_HEAD_SUFFIX) {
+            if name.is_empty()
+                || !symref.is_empty()
+                || name.ends_with(REMOTE_HEAD_SUFFIX)
+                || is_ignored_remote_branch(name)
+            {
                 return None;
             }
             Some(GitBranchItem::simple(
@@ -737,7 +927,7 @@ async fn state_marker_exists(dir: &Path, git_dir: &str, marker: &str) -> bool {
 }
 
 pub async fn load_snapshot() -> Result<GitSnapshot, String> {
-    let top = run_git(CMD_TOPLEVEL).await?;
+    let top = run_git_quiet(CMD_TOPLEVEL).await?;
     let top = top.trim();
     let top_path = PathBuf::from(top);
     let repo_name = top_path
@@ -746,20 +936,24 @@ pub async fn load_snapshot() -> Result<GitSnapshot, String> {
         .unwrap_or(DEFAULT_REPO_NAME)
         .to_string();
 
-    let branch = run_git(CMD_HEAD_BRANCH)
+    let branch = run_git_quiet(CMD_HEAD_BRANCH)
         .await
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| DEFAULT_BRANCH.to_string());
 
-    let status_out = run_git(CMD_STATUS).await?;
+    let status_out = run_git_quiet(CMD_STATUS).await?;
     let files = parse_porcelain_status(&status_out);
 
-    let local_out = run_git(CMD_LOCAL_BRANCH_REFS).await.unwrap_or_default();
-    let remote_out = run_git(CMD_REMOTE_BRANCH_REFS).await.unwrap_or_default();
-    let tag_out = run_git(CMD_TAG_REFS).await.unwrap_or_default();
+    let local_out = run_git_quiet(CMD_LOCAL_BRANCH_REFS)
+        .await
+        .unwrap_or_default();
+    let remote_out = run_git_quiet(CMD_REMOTE_BRANCH_REFS)
+        .await
+        .unwrap_or_default();
+    let tag_out = run_git_quiet(CMD_TAG_REFS).await.unwrap_or_default();
     let mut branches = parse_branch_refs(&local_out, &remote_out, &tag_out);
     if branches.is_empty() {
-        let branch_out = run_git(CMD_BRANCH_LIST).await.unwrap_or_default();
+        let branch_out = run_git_quiet(CMD_BRANCH_LIST).await.unwrap_or_default();
         branches = parse_branches(&branch_out);
     }
     let (ahead, behind) = branches
@@ -768,19 +962,25 @@ pub async fn load_snapshot() -> Result<GitSnapshot, String> {
         .map(|b| (b.ahead, b.behind))
         .unwrap_or((0, 0));
 
-    let log_out = run_git(CMD_LOG).await.unwrap_or_default();
+    let remote_info_out = run_git_quiet(CMD_REMOTE_VERBOSE).await.unwrap_or_default();
+    let remotes = parse_remotes(&remote_info_out);
+
+    let log_out = run_git_quiet(CMD_LOG).await.unwrap_or_default();
     let commits = parse_commits(&log_out);
 
-    let graph_out = run_git(CMD_GRAPH_LOG).await.unwrap_or_default();
+    let graph_out = run_git_quiet(CMD_GRAPH_LOG).await.unwrap_or_default();
     let graph = parse_graph_log(&graph_out);
 
-    let worktree_out = run_git(CMD_WORKTREE_LIST).await.unwrap_or_default();
-    let worktrees = parse_worktree_list(&worktree_out, top);
+    let worktree_out = run_git_quiet(CMD_WORKTREE_LIST).await.unwrap_or_default();
+    let mut worktrees = parse_worktree_list(&worktree_out, top);
+    if let Ok(merged_out) = run_git_quiet(CMD_LOCAL_BRANCH_MERGED).await {
+        apply_merged_branches(&mut worktrees, &merged_out);
+    }
 
-    let stash_out = run_git(CMD_STASH_LIST).await.unwrap_or_default();
+    let stash_out = run_git_quiet(CMD_STASH_LIST).await.unwrap_or_default();
     let stashes = parse_stashes(&stash_out);
 
-    let git_dir = run_git(CMD_GIT_DIR)
+    let git_dir = run_git_quiet(CMD_GIT_DIR)
         .await
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| DEFAULT_GIT_DIR.to_string());
@@ -806,6 +1006,7 @@ pub async fn load_snapshot() -> Result<GitSnapshot, String> {
         branch,
         files,
         branches,
+        remotes,
         commits,
         graph,
         worktrees,
@@ -879,9 +1080,9 @@ pub async fn load_file_diff(
         return Ok(out);
     }
 
-    let diff = run_git_args(&file_diff_args(staged, opts, path)).await?;
+    let diff = run_git_args_quiet(&file_diff_args(staged, opts, path)).await?;
     if diff.trim().is_empty() {
-        let cached_diff = run_git_args(&file_diff_args(true, opts, path)).await?;
+        let cached_diff = run_git_args_quiet(&file_diff_args(true, opts, path)).await?;
         if !cached_diff.trim().is_empty() {
             return Ok(cached_diff);
         }
@@ -900,7 +1101,7 @@ pub async fn load_hunk_diff(path: &str, staged: bool) -> Result<Vec<DiffFile>, S
         CMD_DIFF_UNSTAGED.to_vec()
     };
     args.push(path);
-    let text = run_git(&args).await?;
+    let text = run_git_quiet(&args).await?;
     Ok(parse_diff_files(&text))
 }
 
@@ -933,8 +1134,8 @@ pub async fn apply_hunk_patch(
 pub async fn load_conflict_sides(path: &str) -> Result<ConflictSides, String> {
     let ours_spec = format!("{CONFLICT_STAGE_OURS}{path}");
     let theirs_spec = format!("{CONFLICT_STAGE_THEIRS}{path}");
-    let ours = run_git(&[CMD_SHOW_STAGE[0], &ours_spec]).await?;
-    let theirs = run_git(&[CMD_SHOW_STAGE[0], &theirs_spec]).await?;
+    let ours = run_git_quiet(&[CMD_SHOW_STAGE[0], &ours_spec]).await?;
+    let theirs = run_git_quiet(&[CMD_SHOW_STAGE[0], &theirs_spec]).await?;
     let result = tokio::fs::read_to_string(repo_dir().join(path))
         .await
         .map_err(|e| format!("{ERR_READ_FILE}{path}': {e}"))?;
@@ -953,14 +1154,14 @@ fn text_lines(text: &str) -> Vec<String> {
 pub async fn load_commit_show(hash: &str) -> Result<CommitDetail, String> {
     let mut args = CMD_SHOW_COMMIT.to_vec();
     args.push(hash);
-    let output = run_git(&args).await?;
+    let output = run_git_quiet(&args).await?;
     Ok(parse_commit_show(&output))
 }
 
 pub async fn load_blame(path: &str) -> Result<Vec<BlameLine>, String> {
     let mut args = CMD_BLAME.to_vec();
     args.push(path);
-    let out = run_git(&args).await?;
+    let out = run_git_quiet(&args).await?;
     Ok(parse_blame_porcelain(&out))
 }
 
@@ -1059,6 +1260,10 @@ pub async fn commit(message: &str) -> Result<String, String> {
 
 /// Commit staged changes, optionally amending the current HEAD commit.
 pub async fn commit_with(message: &str, amend: bool) -> Result<String, String> {
+    commit_impl(message, amend, true).await
+}
+
+async fn commit_impl(message: &str, amend: bool, report: bool) -> Result<String, String> {
     let msg = message.trim();
     if msg.is_empty() {
         return Err(ERR_EMPTY_COMMIT.to_string());
@@ -1068,7 +1273,11 @@ pub async fn commit_with(message: &str, amend: bool) -> Result<String, String> {
         args.push(CMD_COMMIT_AMEND);
     }
     args.push(msg);
-    run_git(&args).await?;
+    if report {
+        run_git(&args).await?;
+    } else {
+        run_git_quiet(&args).await?;
+    }
     Ok(if amend {
         format!("{MSG_AMENDED}{msg}")
     } else {
@@ -1076,9 +1285,9 @@ pub async fn commit_with(message: &str, amend: bool) -> Result<String, String> {
     })
 }
 
-/// Commit and immediately push the current branch.
+/// Commit and immediately push the current branch (no CLI preview popups).
 pub async fn commit_and_push(message: &str, amend: bool) -> Result<String, String> {
-    let committed = commit_with(message, amend).await?;
+    let committed = commit_impl(message, amend, false).await?;
     push().await?;
     Ok(format!("{committed} · {MSG_PUSHED}"))
 }
@@ -1205,7 +1414,7 @@ pub async fn checkout_ours(path: &str) -> Result<String, String> {
     ])
     .await?;
     run_git(&[CMD_ADD[0], CMD_ADD[1], path]).await?;
-    Ok(format!("{MSG_RESOLVED_OURS}{path}"))
+    finish_resolution(format!("{MSG_RESOLVED_OURS}{path}")).await
 }
 
 pub async fn checkout_theirs(path: &str) -> Result<String, String> {
@@ -1217,12 +1426,104 @@ pub async fn checkout_theirs(path: &str) -> Result<String, String> {
     ])
     .await?;
     run_git(&[CMD_ADD[0], CMD_ADD[1], path]).await?;
-    Ok(format!("{MSG_RESOLVED_THEIRS}{path}"))
+    finish_resolution(format!("{MSG_RESOLVED_THEIRS}{path}")).await
 }
 
 pub async fn mark_resolved(path: &str) -> Result<String, String> {
     run_git(&[CMD_ADD[0], CMD_ADD[1], path]).await?;
-    Ok(format!("{MSG_MARKED_RESOLVED}{path}"))
+    finish_resolution(format!("{MSG_MARKED_RESOLVED}{path}")).await
+}
+
+/// Commit the resolved merge (no editor) once every conflict is staged.
+pub async fn continue_merge() -> Result<String, String> {
+    if has_unmerged_files().await? {
+        return Err(MSG_MERGE_CONFLICTS_REMAIN.to_string());
+    }
+    commit_merge().await?;
+    Ok(MSG_MERGE_CONCLUDED.to_string())
+}
+
+async fn commit_merge() -> Result<(), String> {
+    run_git_env(CMD_COMMIT_NO_EDIT, &[(ENV_GIT_EDITOR, EDITOR_NOOP)])
+        .await
+        .map(|_| ())
+}
+
+/// Whether the index still contains unmerged entries.
+async fn has_unmerged_files() -> Result<bool, String> {
+    let out = run_git_quiet(CMD_LS_FILES_UNMERGED).await?;
+    Ok(!out.trim().is_empty())
+}
+
+/// Which paused git operation the repository currently has, if any.
+fn pending_operation_kind(
+    merge: bool,
+    cherry_pick: bool,
+    revert: bool,
+    rebase: bool,
+) -> Option<&'static str> {
+    if merge {
+        Some(FILE_MERGE_HEAD)
+    } else if cherry_pick {
+        Some(FILE_CHERRY_PICK_HEAD)
+    } else if revert {
+        Some(FILE_REVERT_HEAD)
+    } else if rebase {
+        Some(FILE_REBASE_MERGE)
+    } else {
+        None
+    }
+}
+
+async fn pending_operation_marker() -> Option<&'static str> {
+    let git_dir = run_git_quiet(CMD_GIT_DIR).await.ok()?;
+    let git_dir = git_dir.trim();
+    let top = repo_dir();
+    let merge = state_marker_exists(&top, git_dir, FILE_MERGE_HEAD).await;
+    let cherry_pick = state_marker_exists(&top, git_dir, FILE_CHERRY_PICK_HEAD).await;
+    let revert = state_marker_exists(&top, git_dir, FILE_REVERT_HEAD).await;
+    let rebase = state_marker_exists(&top, git_dir, FILE_REBASE_MERGE).await
+        || state_marker_exists(&top, git_dir, FILE_REBASE_APPLY).await
+        || state_marker_exists(&top, git_dir, FILE_REBASE_HEAD).await;
+    pending_operation_kind(merge, cherry_pick, revert, rebase)
+}
+
+/// Conclude whatever operation is paused (merge / cherry-pick / revert /
+/// rebase) after the last conflicted file has been staged. Returns `None`
+/// when no operation is pending or other conflicts remain.
+async fn conclude_operation_if_ready() -> Result<Option<String>, String> {
+    if has_unmerged_files().await? {
+        return Ok(None);
+    }
+    let Some(marker) = pending_operation_marker().await else {
+        return Ok(None);
+    };
+    let message = match marker {
+        FILE_MERGE_HEAD => {
+            commit_merge().await?;
+            MSG_MERGE_CONCLUDED
+        }
+        FILE_CHERRY_PICK_HEAD => {
+            run_git_env(CMD_CHERRY_PICK_CONTINUE, &[(ENV_GIT_EDITOR, EDITOR_NOOP)]).await?;
+            MSG_CHERRY_PICK_CONTINUED
+        }
+        FILE_REVERT_HEAD => {
+            run_git_env(CMD_REVERT_CONTINUE, &[(ENV_GIT_EDITOR, EDITOR_NOOP)]).await?;
+            MSG_REVERT_CONTINUED
+        }
+        _ => {
+            run_git_env(CMD_REBASE_CONTINUE, &[(ENV_GIT_EDITOR, EDITOR_NOOP)]).await?;
+            MSG_REBASE_CONTINUED
+        }
+    };
+    Ok(Some(message.to_string()))
+}
+
+async fn finish_resolution(message: String) -> Result<String, String> {
+    match conclude_operation_if_ready().await? {
+        Some(concluded) => Ok(format!("{message}{MSG_PART_SEPARATOR}{concluded}")),
+        None => Ok(message),
+    }
 }
 
 pub async fn abort_merge() -> Result<String, String> {
@@ -1281,10 +1582,14 @@ pub async fn continue_revert() -> Result<String, String> {
 /// Ensure the selected commit is on the current branch, then build the rebase
 /// todo list (`<parent>..HEAD`, or `--root..HEAD` equivalent).
 pub async fn load_rebase_todo(hash: &str) -> Result<(Option<String>, Vec<RebaseTodoItem>), String> {
+    let mut ancestor_args = CMD_IS_ANCESTOR.to_vec();
+    ancestor_args.push(hash);
+    ancestor_args.push(HEAD_SPEC);
+    cli_trace::report(GIT_BIN, &ancestor_args);
     let ancestor = Command::new(GIT_BIN)
         .current_dir(repo_dir())
-        .args(CMD_IS_ANCESTOR)
-        .args([hash, HEAD_SPEC])
+        .args(&ancestor_args)
+        .envs(GIT_NON_INTERACTIVE_ENV)
         .status()
         .await
         .map_err(|e| format!("{ERR_GIT_LAUNCH}{e}"))?;
@@ -1356,19 +1661,55 @@ pub async fn add_worktree(path: &str, branch: Option<&str>) -> Result<String, St
     Ok(format!("{MSG_WORKTREE_ADDED}{path}"))
 }
 
+/// Arguments for `git worktree remove`. Two `--force` flags let the removal
+/// succeed for worktrees with uncommitted / untracked files as well as locked
+/// worktrees (git requires `-f -f` to override a lock).
+fn worktree_remove_args(path: &str) -> Vec<&str> {
+    let mut args = CMD_WORKTREE_REMOVE.to_vec();
+    args.push(ARG_FORCE);
+    args.push(ARG_FORCE);
+    args.push(path);
+    args
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 pub async fn remove_worktree(path: &str) -> Result<String, String> {
     if path.trim().is_empty() {
         return Err(ERR_EMPTY_PATH.to_string());
     }
-    let mut args = CMD_WORKTREE_REMOVE.to_vec();
-    args.push(path);
+    if same_path(Path::new(path), &repo_dir()) {
+        return Err(MSG_WORKTREE_REMOVE_CURRENT_REASON.to_string());
+    }
+    let args = worktree_remove_args(path);
     run_git(&args).await?;
     Ok(format!("{MSG_WORKTREE_REMOVED}{path}"))
 }
 
 // ── Scoped Log queries ─────────────────────────────────────────────────────
 
-pub async fn load_log(limit: usize, scope: &LogScope, grep: &str) -> Result<LogData, String> {
+/// Revision arguments selecting local or remote refs for the `All` scope.
+/// Local excludes remote-tracking refs from the walk while keeping HEAD and
+/// local branches / tags (also valid on an unborn repository).
+fn log_ref_args(scope: &LogScope, side: LogRefSide) -> Vec<String> {
+    match scope {
+        LogScope::All if side.is_remote() => vec![ARG_REMOTES.to_string()],
+        LogScope::All => vec![ARG_EXCLUDE_REMOTES.to_string(), ARG_ALL.to_string()],
+        _ => Vec::new(),
+    }
+}
+
+pub async fn load_log(
+    limit: usize,
+    scope: &LogScope,
+    side: LogRefSide,
+    grep: &str,
+) -> Result<LogData, String> {
     let mut args: Vec<String> = vec![GIT_LOG_CMD.to_string()];
     match scope {
         LogScope::Reflog => args.push(ARG_REFLOG_WALK.to_string()),
@@ -1381,11 +1722,11 @@ pub async fn load_log(limit: usize, scope: &LogScope, grep: &str) -> Result<LogD
     }
     args.push(CMD_LOG_LIMIT_FLAG.to_string());
     args.push(limit.to_string());
+    args.extend(log_ref_args(scope, side));
     match scope {
-        LogScope::All => args.push(ARG_ALL.to_string()),
-        LogScope::CurrentBranch => {}
+        LogScope::All | LogScope::CurrentBranch => {}
         LogScope::CurrentUser => {
-            let user = run_git(CMD_CONFIG_USER_NAME)
+            let user = run_git_quiet(CMD_CONFIG_USER_NAME)
                 .await
                 .unwrap_or_default()
                 .trim()
@@ -1414,7 +1755,7 @@ pub async fn load_log(limit: usize, scope: &LogScope, grep: &str) -> Result<LogD
         _ if scope.uses_graph() => args.push(CMD_GRAPH_PRETTY_FORMAT.to_string()),
         _ => args.push(CMD_LOG_PRETTY_FORMAT.to_string()),
     }
-    let out = run_git_args(&args).await?;
+    let out = run_git_args_quiet(&args).await?;
     let graph = if scope.uses_graph() {
         parse_graph_log(&out)
     } else {
@@ -1436,12 +1777,17 @@ pub async fn fetch() -> Result<String, String> {
 }
 
 pub async fn merge_ref(name: &str) -> Result<String, String> {
+    let mut prefix = String::new();
+    if pending_operation_marker().await == Some(FILE_MERGE_HEAD) {
+        let concluded = continue_merge().await?;
+        prefix = format!("{concluded}{MSG_PART_SEPARATOR}");
+    }
     run_git_env(
         &[CMD_MERGE[0], ARG_NO_EDIT, name],
         &[(ENV_GIT_EDITOR, EDITOR_NOOP)],
     )
     .await?;
-    Ok(format!("{MSG_MERGED}{name}"))
+    Ok(format!("{prefix}{MSG_MERGED}{name}"))
 }
 
 pub async fn rebase_onto(name: &str) -> Result<String, String> {
@@ -1449,9 +1795,39 @@ pub async fn rebase_onto(name: &str) -> Result<String, String> {
     Ok(format!("{MSG_REBASED_ONTO}{name}"))
 }
 
-pub async fn delete_branch(name: &str) -> Result<String, String> {
-    run_git(&[CMD_BRANCH_DELETE[0], CMD_BRANCH_DELETE[1], name]).await?;
+/// User-facing explanation for a local branch that is checked out elsewhere.
+pub fn branch_used_by_worktree_reason(path: &str) -> String {
+    MSG_BRANCH_USED_BY_WORKTREE.replace(PH_PATH, path)
+}
+
+/// Translate raw `git branch -d` stderr into an actionable explanation.
+/// Unknown failures fall back to the trimmed git message.
+pub fn explain_branch_delete_error(err: &str) -> String {
+    if let Some((_, tail)) = err.split_once(GIT_ERROR_USED_BY_WORKTREE) {
+        let path = tail.trim().trim_matches(GIT_ERROR_QUOTE);
+        return branch_used_by_worktree_reason(path);
+    }
+    if err.contains(GIT_ERROR_NOT_FULLY_MERGED) {
+        return MSG_BRANCH_NOT_FULLY_MERGED.to_string();
+    }
+    err.trim().to_string()
+}
+
+async fn delete_branch_with_flag(flag: &str, name: &str) -> Result<String, String> {
+    run_git(&[CMD_BRANCH_DELETE[0], flag, name])
+        .await
+        .map_err(|err| explain_branch_delete_error(&err))?;
     Ok(format!("{MSG_DELETED_BRANCH}{name}"))
+}
+
+pub async fn delete_branch(name: &str) -> Result<String, String> {
+    delete_branch_with_flag(CMD_BRANCH_DELETE[1], name).await
+}
+
+/// Force-delete a branch (`git branch -D`), discarding unmerged commits.
+/// Used after removing the worktree that held the branch.
+pub async fn delete_branch_force(name: &str) -> Result<String, String> {
+    delete_branch_with_flag(CMD_BRANCH_FORCE_DELETE[1], name).await
 }
 
 pub async fn delete_remote_branch(full: &str) -> Result<String, String> {
@@ -1585,7 +1961,7 @@ pub async fn push_set_upstream(branch: &str) -> Result<String, String> {
 // ── Commit helpers: template, history, amend ───────────────────────────────
 
 pub async fn load_commit_template() -> Option<String> {
-    let configured = run_git(CMD_CONFIG_GET_TEMPLATE)
+    let configured = run_git_quiet(CMD_CONFIG_GET_TEMPLATE)
         .await
         .ok()
         .map(|s| s.trim().to_string())
@@ -1611,7 +1987,7 @@ pub async fn load_commit_template() -> Option<String> {
 /// Full messages of the most recent commits, newest first (for `↑` recall).
 pub async fn load_commit_history(limit: usize) -> Vec<String> {
     let limit_arg = format!("{CMD_LOG_LIMIT_FLAG}{limit}");
-    let out = run_git(&[CMD_LOG_MESSAGES, limit_arg.as_str(), LOG_MESSAGES_FORMAT])
+    let out = run_git_quiet(&[CMD_LOG_MESSAGES, limit_arg.as_str(), LOG_MESSAGES_FORMAT])
         .await
         .unwrap_or_default();
     out.split(COMMIT_MESSAGE_SEP)
@@ -1670,7 +2046,7 @@ pub async fn load_stash_files(index: usize) -> Result<Vec<CommitFileItem>, Strin
     let spec = stash_spec(index);
     let mut args = CMD_STASH_SHOW_STAT_PATCH.to_vec();
     args.push(&spec);
-    let out = run_git(&args).await?;
+    let out = run_git_quiet(&args).await?;
     Ok(parse_commit_show(&out).files)
 }
 
@@ -1695,6 +2071,8 @@ pub async fn apply_stash_file(index: usize, path: &str) -> Result<String, String
 // ── Conflict result persistence ────────────────────────────────────────────
 
 /// Write the resolved Result text back to the working tree and stage it.
+/// When this was the last conflicted file, the pending merge / cherry-pick /
+/// revert / rebase is concluded as well.
 pub async fn write_conflict_result(path: &str, lines: &[String]) -> Result<String, String> {
     let mut content = lines.join("\n");
     content.push('\n');
@@ -1702,7 +2080,24 @@ pub async fn write_conflict_result(path: &str, lines: &[String]) -> Result<Strin
         .await
         .map_err(|e| format!("{ERR_CONFLICT_WRITE}{e}"))?;
     run_git(&[CMD_ADD[0], CMD_ADD[1], path]).await?;
-    Ok(MSG_CONFLICT_RESOLVED_HUNK.to_string())
+    finish_resolution(MSG_CONFLICT_RESOLVED_HUNK.to_string()).await
+}
+
+/// Resolve every conflict block in `path` by keeping both sides and stage it.
+pub async fn accept_conflict_both(path: &str) -> Result<String, String> {
+    let content = tokio::fs::read_to_string(repo_dir().join(path))
+        .await
+        .map_err(|e| format!("{ERR_READ_FILE}{path}': {e}"))?;
+    let lines = text_lines(&content);
+    let resolved = resolve_all_conflict_hunks(&lines, ConflictChoice::Both);
+    write_conflict_result(path, &resolved).await
+}
+
+/// Whether a failed git operation stopped because it produced merge conflicts.
+pub fn is_conflict_error(err: &str) -> bool {
+    GIT_CONFLICT_ERROR_MARKERS
+        .iter()
+        .any(|marker| err.contains(marker))
 }
 
 // ── Multi-repo status, fetch-all & pull-all ─────────────────────────────────
@@ -1726,7 +2121,7 @@ fn parse_ahead_behind(output: &str) -> (usize, usize) {
 async fn load_repo_status(path: &str) -> RepoStatus {
     let dir = Path::new(path);
     let name = repo_display_name(path);
-    let status = run_git_in(dir, CMD_STATUS).await;
+    let status = run_git_in_quiet(dir, CMD_STATUS).await;
     match status {
         Err(err) => RepoStatus {
             path: path.to_string(),
@@ -1738,7 +2133,7 @@ async fn load_repo_status(path: &str) -> RepoStatus {
             error: Some(err),
         },
         Ok(status_out) => {
-            let branch = run_git_in(dir, CMD_HEAD_BRANCH)
+            let branch = run_git_in_quiet(dir, CMD_HEAD_BRANCH)
                 .await
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default();
@@ -1746,7 +2141,7 @@ async fn load_repo_status(path: &str) -> RepoStatus {
             let range = format!("{HEAD_SPEC}{RANGE_THREE_DOTS}{UPSTREAM_SPEC}");
             let mut args = CMD_REV_LIST_AHEAD.to_vec();
             args.push(&range);
-            let (ahead, behind) = run_git_in(dir, &args)
+            let (ahead, behind) = run_git_in_quiet(dir, &args)
                 .await
                 .map(|out| parse_ahead_behind(&out))
                 .unwrap_or((0, 0));
@@ -1803,7 +2198,7 @@ pub async fn pull_repos(repos: &[String]) -> Result<String, String> {
     let mut failed = Vec::new();
     for path in repos {
         let name = repo_display_name(path);
-        match run_git_in(Path::new(path), CMD_PULL).await {
+        match run_git_in_with(Path::new(path), CMD_PULL, false).await {
             Ok(_) => ok.push(name),
             Err(_) => failed.push(name),
         }
@@ -1854,6 +2249,147 @@ pub async fn ai_pr_context() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static REPO_DIR_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_repo_dir_test() -> std::sync::MutexGuard<'static, ()> {
+        REPO_DIR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    const TEST_REPO_EMAIL: &str = "test@example.com";
+    const TEST_REPO_USER: &str = "Tester";
+    const TEST_CONFLICT_FILE: &str = "conflict.txt";
+    const TEST_BASE_CONTENT: &str = "base\n";
+    const TEST_MAIN_CONTENT: &str = "main side\n";
+    const TEST_FEAT_CONTENT: &str = "feat side\n";
+    const TEST_RESOLVED_CONTENT: &str = "resolved";
+    const TEST_MAIN_BRANCH: &str = "main";
+    const TEST_FEAT_BRANCH: &str = "feat";
+    const TEST_BASE_MSG: &str = "base";
+    const TEST_MAIN_MSG: &str = "main change";
+    const TEST_FEAT_MSG: &str = "feat change";
+
+    fn run_test_git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new(GIT_BIN)
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn init_conflicted_repo(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("xdeck_git_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run_test_git(&dir, &["init", "-q"]);
+        run_test_git(&dir, &["config", "user.email", TEST_REPO_EMAIL]);
+        run_test_git(&dir, &["config", "user.name", TEST_REPO_USER]);
+        run_test_git(&dir, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join(TEST_CONFLICT_FILE), TEST_BASE_CONTENT).unwrap();
+        run_test_git(&dir, &["add", TEST_CONFLICT_FILE]);
+        run_test_git(&dir, &["commit", "-q", "-m", TEST_BASE_MSG]);
+        run_test_git(&dir, &["branch", "-M", TEST_MAIN_BRANCH]);
+        run_test_git(&dir, &["checkout", "-q", "-b", TEST_FEAT_BRANCH]);
+        std::fs::write(dir.join(TEST_CONFLICT_FILE), TEST_FEAT_CONTENT).unwrap();
+        run_test_git(&dir, &["commit", "-q", "-am", TEST_FEAT_MSG]);
+        run_test_git(&dir, &["checkout", "-q", TEST_MAIN_BRANCH]);
+        std::fs::write(dir.join(TEST_CONFLICT_FILE), TEST_MAIN_CONTENT).unwrap();
+        run_test_git(&dir, &["commit", "-q", "-am", TEST_MAIN_MSG]);
+        dir
+    }
+
+    #[test]
+    fn test_pending_operation_kind_priority() {
+        assert_eq!(
+            pending_operation_kind(true, true, true, true),
+            Some(FILE_MERGE_HEAD)
+        );
+        assert_eq!(
+            pending_operation_kind(false, true, true, true),
+            Some(FILE_CHERRY_PICK_HEAD)
+        );
+        assert_eq!(
+            pending_operation_kind(false, false, true, true),
+            Some(FILE_REVERT_HEAD)
+        );
+        assert_eq!(
+            pending_operation_kind(false, false, false, true),
+            Some(FILE_REBASE_MERGE)
+        );
+        assert_eq!(pending_operation_kind(false, false, false, false), None);
+    }
+
+    #[test]
+    fn test_write_conflict_result_concludes_merge() {
+        let _guard = lock_repo_dir_test();
+        let dir = init_conflicted_repo("merge_conclude");
+        let original = repo_dir();
+        set_repo_dir(dir.clone());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let err = merge_ref(TEST_FEAT_BRANCH)
+                .await
+                .expect_err("merge must conflict");
+            assert!(is_conflict_error(&err), "unexpected error: {err}");
+            let merge_head = dir.join(".git").join(FILE_MERGE_HEAD);
+            assert!(merge_head.exists(), "merge must be left in progress");
+            let message =
+                write_conflict_result(TEST_CONFLICT_FILE, &[TEST_RESOLVED_CONTENT.to_string()])
+                    .await
+                    .expect("resolving last conflict concludes the merge");
+            assert!(message.contains(MSG_MERGE_CONCLUDED), "got: {message}");
+            assert!(!merge_head.exists(), "MERGE_HEAD must be cleared");
+        });
+        set_repo_dir(original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_merge_ref_concludes_pending_merge_before_merging() {
+        let _guard = lock_repo_dir_test();
+        let dir = init_conflicted_repo("merge_recover");
+        let original = repo_dir();
+        set_repo_dir(dir.clone());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let err = merge_ref(TEST_FEAT_BRANCH)
+                .await
+                .expect_err("merge must conflict");
+            assert!(is_conflict_error(&err));
+            // Resolve and stage manually, leaving the merge unfinished.
+            std::fs::write(
+                dir.join(TEST_CONFLICT_FILE),
+                format!("{TEST_RESOLVED_CONTENT}\n"),
+            )
+            .unwrap();
+            run_test_git(&dir, &["add", TEST_CONFLICT_FILE]);
+            let merge_head = dir.join(".git").join(FILE_MERGE_HEAD);
+            assert!(merge_head.exists());
+            let message = merge_ref(TEST_FEAT_BRANCH)
+                .await
+                .expect("pending merge is concluded first");
+            assert!(
+                message.starts_with(MSG_MERGE_CONCLUDED) && message.contains(MSG_MERGED),
+                "got: {message}"
+            );
+            assert!(!merge_head.exists(), "MERGE_HEAD must be cleared");
+        });
+        set_repo_dir(original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn test_parse_porcelain_status() {
@@ -1972,6 +2508,7 @@ rename to src/to.rs
 
     #[test]
     fn test_repo_dir_switch() {
+        let _guard = lock_repo_dir_test();
         let original = repo_dir();
         set_repo_dir(PathBuf::from("/tmp/example-repo"));
         assert_eq!(repo_dir(), PathBuf::from("/tmp/example-repo"));
@@ -1982,7 +2519,9 @@ rename to src/to.rs
     fn test_parse_branch_refs_groups_and_tracking() {
         let local = "*\0main\0origin/main\0[ahead 2, behind 1]\0refs/heads/main\n \
                      \0feat/x\0\0\0refs/heads/feat/x\n \0old\0origin/old\0[gone]\0refs/heads/old\n";
-        let remote = "origin/main\0\norigin/HEAD\0refs/remotes/origin/main\norigin/feat\0\n";
+        let remote = "origin/main\0\norigin/HEAD\0refs/remotes/origin/main\norigin/feat\0\n\
+                      origin/dependabot/npm_and_yarn/foo-1\0\n\
+                      github/dependabot/github_actions/actions/checkout-5\0\n";
         let tags = "v1.0.0\nv0.9\n";
         let refs = parse_branch_refs(local, remote, tags);
         assert_eq!(refs.len(), 7);
@@ -1997,6 +2536,10 @@ rename to src/to.rs
         assert_eq!(refs[4].kind, BranchKind::Remote);
         assert_eq!(refs[4].name, "origin/feat");
         assert!(!refs.iter().any(|b| b.name == "origin/HEAD"));
+        assert!(
+            !refs.iter().any(|b| b.name.contains("dependabot")),
+            "dependabot remote branches should be hidden"
+        );
         assert_eq!(refs[5].kind, BranchKind::Tag);
         assert_eq!(refs[5].name, "v1.0.0");
         assert_eq!(refs[6].name, "v0.9");
@@ -2024,6 +2567,91 @@ rename to src/to.rs
     fn test_parse_ahead_behind() {
         assert_eq!(parse_ahead_behind("3\t1\n"), (3, 1));
         assert_eq!(parse_ahead_behind("bad"), (0, 0));
+    }
+
+    #[test]
+    fn test_pull_and_push_preview_commands() {
+        assert_eq!(cli_trace::format_command(GIT_BIN, CMD_PULL), "git pull");
+        assert_eq!(cli_trace::format_command(GIT_BIN, CMD_PUSH), "git push");
+    }
+
+    const TEST_REMOTE_SSH_URL: &str = "git@gitlab.com:group/repo.git";
+    const TEST_REMOTE_HTTPS_URL: &str = "https://github.com/group/repo.git";
+    const TEST_REMOTE_HTTP_URL: &str = "http://git.internal/group/repo.git";
+    const TEST_REMOTE_SSH_SCHEME_URL: &str = "ssh://git@example.com/group/repo.git";
+    const TEST_REMOTE_GIT_URL: &str = "git://example.com/group/repo.git";
+    const TEST_REMOTE_FILE_URL: &str = "file:///srv/git/repo.git";
+    const TEST_REMOTE_OTHER_URL: &str = "/srv/git/repo.git";
+    const TEST_REMOTE_PUSH_URL: &str = "ssh://git@example.com/group/repo.git";
+    const TEST_REMOTES_OUTPUT: &str = "origin\tgit@gitlab.com:group/repo.git (fetch)\norigin\tgit@gitlab.com:group/repo.git (push)\nmirror\thttps://github.com/group/repo.git (fetch)\nmirror\tssh://git@example.com/group/repo.git (push)\n";
+
+    #[test]
+    fn test_parse_remotes_keeps_distinct_push_url() {
+        let remotes = parse_remotes(TEST_REMOTES_OUTPUT);
+        assert_eq!(remotes.len(), 2);
+        assert_eq!(remotes[0].name, "origin");
+        assert_eq!(remotes[0].url, TEST_REMOTE_SSH_URL);
+        assert_eq!(remotes[0].push_url, None);
+        assert_eq!(remotes[1].name, "mirror");
+        assert_eq!(remotes[1].url, TEST_REMOTE_HTTPS_URL);
+        assert_eq!(remotes[1].push_url.as_deref(), Some(TEST_REMOTE_PUSH_URL));
+    }
+
+    #[test]
+    fn test_remote_for_branch_matches_longest_remote_name() {
+        let remotes = vec![
+            GitRemoteItem {
+                name: "origin".to_string(),
+                url: TEST_REMOTE_SSH_URL.to_string(),
+                push_url: None,
+            },
+            GitRemoteItem {
+                name: "upstream".to_string(),
+                url: TEST_REMOTE_HTTPS_URL.to_string(),
+                push_url: None,
+            },
+        ];
+        assert_eq!(
+            remote_for_branch(&remotes, "origin/main").map(|r| r.name.as_str()),
+            Some("origin")
+        );
+        assert_eq!(
+            remote_for_branch(&remotes, "upstream/release").map(|r| r.name.as_str()),
+            Some("upstream")
+        );
+        assert_eq!(remote_for_branch(&remotes, "local-only"), None);
+    }
+
+    #[test]
+    fn test_remote_protocol_labels() {
+        assert_eq!(
+            remote_protocol_label(TEST_REMOTE_SSH_URL),
+            REMOTE_PROTOCOL_SSH
+        );
+        assert_eq!(
+            remote_protocol_label(TEST_REMOTE_SSH_SCHEME_URL),
+            REMOTE_PROTOCOL_SSH
+        );
+        assert_eq!(
+            remote_protocol_label(TEST_REMOTE_HTTPS_URL),
+            REMOTE_PROTOCOL_HTTPS
+        );
+        assert_eq!(
+            remote_protocol_label(TEST_REMOTE_HTTP_URL),
+            REMOTE_PROTOCOL_HTTP
+        );
+        assert_eq!(
+            remote_protocol_label(TEST_REMOTE_GIT_URL),
+            REMOTE_PROTOCOL_GIT
+        );
+        assert_eq!(
+            remote_protocol_label(TEST_REMOTE_FILE_URL),
+            REMOTE_PROTOCOL_LOCAL
+        );
+        assert_eq!(
+            remote_protocol_label(TEST_REMOTE_OTHER_URL),
+            REMOTE_PROTOCOL_OTHER
+        );
     }
 
     const TEST_GIT_INIT_ARGS: &[&str] = &["init", "-q"];
@@ -2084,5 +2712,68 @@ rename to src/to.rs
         assert_eq!(err, ERR_NO_FILE_SELECTED);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_explain_branch_delete_error_translates_common_failures() {
+        let used = "error: cannot delete branch 'git-lab-hotfix-branch' used by worktree at '/Users/jasper/code/git-lab-hotfix'\n";
+        assert_eq!(
+            explain_branch_delete_error(used),
+            branch_used_by_worktree_reason("/Users/jasper/code/git-lab-hotfix")
+        );
+        let unmerged = "error: The branch 'feat' is not fully merged.\nIf you are sure you want to delete it, run 'git branch -D feat'.";
+        assert_eq!(
+            explain_branch_delete_error(unmerged),
+            MSG_BRANCH_NOT_FULLY_MERGED
+        );
+        assert_eq!(explain_branch_delete_error("fatal: boom\n"), "fatal: boom");
+    }
+
+    #[test]
+    fn test_is_conflict_error_recognizes_merge_and_rebase_output() {
+        let merge = "Auto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed; fix conflicts and then commit the result.";
+        assert!(is_conflict_error(merge));
+        assert!(is_conflict_error("error: could not apply 7c34fa9... feat"));
+        assert!(is_conflict_error(
+            "hint: Resolve all conflicts manually, mark them as resolved with"
+        ));
+        assert!(!is_conflict_error("fatal: not something we can merge"));
+    }
+
+    #[test]
+    fn test_auth_failure_details_extracts_remote_and_hint() {
+        let raw =
+            "fatal: could not read Username for 'https://gitlab.com': terminal prompts disabled";
+        let (subject, reason) = auth_failure_details(raw).expect("auth failure");
+        assert_eq!(subject, "https://gitlab.com");
+        assert!(reason.contains("https://gitlab.com"));
+        assert!(reason.contains(raw));
+        assert!(auth_failure_details("fatal: not a git repository").is_none());
+        let (subject, reason) = auth_failure_details("Permission denied (publickey).").unwrap();
+        assert_eq!(subject, MSG_AUTH_SUBJECT);
+        assert!(reason.contains(MSG_AUTH_HINT));
+    }
+
+    #[test]
+    fn test_worktree_remove_args_force_twice() {
+        let args = worktree_remove_args("/tmp/wt");
+        assert_eq!(&args[..2], CMD_WORKTREE_REMOVE);
+        assert_eq!(args.iter().filter(|a| **a == ARG_FORCE).count(), 2);
+        assert_eq!(args.last().copied(), Some("/tmp/wt"));
+    }
+
+    #[test]
+    fn test_log_ref_args_pick_local_or_remote_refs() {
+        let local = log_ref_args(&LogScope::All, LogRefSide::Local);
+        assert_eq!(
+            local,
+            vec![ARG_EXCLUDE_REMOTES.to_string(), ARG_ALL.to_string()]
+        );
+
+        let remote = log_ref_args(&LogScope::All, LogRefSide::Remote);
+        assert_eq!(remote, vec![ARG_REMOTES.to_string()]);
+
+        assert!(log_ref_args(&LogScope::CurrentBranch, LogRefSide::Remote).is_empty());
+        assert!(log_ref_args(&LogScope::Reflog, LogRefSide::Local).is_empty());
     }
 }

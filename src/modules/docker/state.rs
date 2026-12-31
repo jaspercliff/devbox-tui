@@ -253,8 +253,6 @@ pub struct DockerModule {
     pub(super) pending_g: bool,
     /// `d` operator armed: `dd` removes the selected resource.
     pub(super) pending_d: bool,
-    /// `Space` leader armed for Docker operations.
-    pub(super) space_pending: bool,
     pub(super) pending_ctrl_w: bool,
     pub(super) pending_toggle: Option<String>,
     /// Container id to select once the first container list arrives (session restore).

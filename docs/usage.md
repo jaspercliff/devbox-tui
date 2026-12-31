@@ -4,7 +4,7 @@
 
 ```bash
 xdeck              # 恢复上次会话
-xdeck git          # 直接进入 Git 模块（支持 todo|docker|http|git|utils）
+xdeck git          # 直接进入 Git 模块（支持 todo|docker|http|git|github|utils）
 x http             # 使用短命令直接进入 HTTP 模块
 x --help           # 查看命令行帮助
 x --version        # 查看版本（xdeck <version>）
@@ -25,7 +25,8 @@ x update           # 下载、校验并自更新到最新版本（--check 仅检
 | `2` Docker | [Docker](modules/docker.md) |
 | `3` HTTP | [HTTP 客户端](modules/http.md) · [进阶指南](http-guide.md) |
 | `4` Git | [Git](modules/git.md) |
-| `5` Utils | [Utils 常用工具](modules/utils.md) |
+| `5` GitHub | [GitHub](modules/github.md) |
+| `6` Utils | [Utils 常用工具](modules/utils.md) |
 
 更详细的键位与 `:` 命令参见 [键位与命令完整手册](keybindings.md)。
 
@@ -33,10 +34,10 @@ x update           # 下载、校验并自更新到最新版本（--check 仅检
 
 | 按键 | 作用 |
 | --- | --- |
-| `1`–`5` | 切换标签页：todo / docker / http / git / utils |
+| `1`–`6` | 切换标签页：todo / docker / http / git / github / utils |
 | `Ctrl+P` | 打开 Telescope 全局模糊搜索（跨 Tabs / HTTP 请求与历史 / Docker 容器 / Git 分支与文件 / Todo 待办 / Utils 工具跳转） |
 | `:` | 命令模式（如 `:q`、`:add 标题`、`:pull nginx`、`:send`、`:commit msg`），`↑`/`↓` 回溯历史命令 |
-| `?` | 打开 / 关闭帮助浮窗（按当前标签 + 焦点动态显示可用键位） |
+| `?` | 打开 / 关闭右下角帮助浮窗（合并全局键位、`Space` 键位与当前标签 + 焦点键位，`↑` / `↓` / `j` / `k` 滚动） |
 | `q` / `Ctrl+C` | 退出（自动保存会话） |
 | `Ctrl+h/j/k/l` | 在模块内窗格之间移动焦点 |
 | `Esc` | 取消当前输入 / 弹窗 / 过滤（Todo 正常模式下清除标题过滤） |
@@ -58,7 +59,7 @@ x update           # 下载、校验并自更新到最新版本（--check 仅检
 
 | 区域 | 单击 | 双击 |
 | --- | --- | --- |
-| 顶部标签栏 `1:todo` … `5:utils` | 切换标签页 | — |
+| 顶部标签栏 `1:todo` … `7:ssh` | 切换标签页 | — |
 | 底部命令行 | 进入命令模式 | — |
 | 右下角提示（toast） | 关闭提示 | — |
 | 弹窗遮罩 | 下层控件不响应点击 | — |
@@ -68,7 +69,10 @@ x update           # 下载、校验并自更新到最新版本（--check 仅检
 | **HTTP** 侧栏 Collections-History / 请求与响应标签 / Params-Headers-Form 行 / `▶ Send` 按钮 | 切换标签、选中行（双击编辑行）、发送请求 | URL 输入框进入编辑、Raw Body 进入编辑 |
 | **Git** Files/Branches/Stashes/Worktrees 标签（Log 列表常驻左侧底部）/ 列表行 / 详情窗格 / 提交信息框 | 切换子视图、选中并加载 Diff、切换焦点（点击 Log 列表行即聚焦 Log 并显示提交详情）；Log 详情中点击变更文件显示该文件对比；Stashes 详情点击文件树查看单文件 diff；Files 视图点击 `Commit Message` 框聚焦输入 | 分支：Checkout；文件：冲突菜单；Worktree：切换仓库；Stashes 文件树：查看文件 diff |
 | **Utils** 顶部工具标签 / 输入与输出窗格 / 端口列表 | 切换工具、切换焦点、选中端口 | 输入窗格进入编辑；端口列表触发 Kill 确认 |
+| **GitHub** 子视图胶囊（Summary / Pulls / Issues / Actions）/ 列表行 / 列表与详情窗格 / 贡献色块与年份行 | 切换子视图、选中并加载详情、切换焦点、选中日期或年份（弹窗打开时点击被遮罩吞掉） | — |
 | 各模块确认 / 输入弹窗 | 点击按钮即确认或取消 | — |
+
+右下角出现红色 **Error** 提示时，按 `y` 可把完整报错信息复制到剪贴板（会优先于当前模块的 `y` 键；复制成功提示「已复制报错信息到剪贴板」，失败会提示原因）。各模块视图中内联显示的报错也支持 `y` 复制：HTTP 响应错误、Docker Stats / 镜像详情错误、Git 非仓库错误与 worktree / 分支删除被拒弹窗、Utils JSON / Base64 / JWT 解析错误。
 
 看板中的待办仍支持按住左键拖拽到任意位置 / 列。
 
@@ -76,21 +80,23 @@ x update           # 下载、校验并自更新到最新版本（--check 仅检
 
 退出后再次启动会回到上次的状态：
 
-- 停留在哪个标签页（`1`–`5`）
+- 停留在哪个标签页（`1`–`6`）
 - Todo：当前集合、焦点、选中列与列表选中项（在 Git 仓库中启动时会确保归档下方存在该仓库的独立集合，并始终默认选中它（上次停留在其它集合 / 其它仓库集合时也一样））
 - Docker：选中的容器、当前子标签、是否开启 Compose 分组、当前 Docker 连接（context / Podman / 远程后端）
 - HTTP：工作区目录、侧栏选中的集合请求、当前请求的方法与 URL、侧栏焦点与折叠目录（如可用）；会话按 `http_workspace` 隔离，换到别的集合目录不会恢复上一个工作区的编辑状态
 - Git：当前子视图（Files / Branches / Log / Stashes / Worktrees）、Log 显示方式（Graph / 列表）、焦点（列表 / 详情 / 提交信息框）、目录分组开关与折叠目录、当前仓库路径与已注册的仓库列表
+- GitHub：子视图（Summary / Pulls / Issues / Actions）与 Pulls / Issues 过滤条件
 - 命令行历史（在 `:` 模式下按 `↑` / `↓` 回溯）
 
 会话在退出时保存，并按 `session_save_secs` 自动落盘一次（`~/.xdeck/session.json`），意外退出也能恢复大部分状态。
 
 ## 已知限制
 
-- Docker 模块需要当前所选后端可访问（本机 daemon、Podman socket 或远程 context）；连接不可用时页面会显示 Disconnected，按 `Space r` 重试或按 `Space b` 切换连接。
-- 容器文件浏览器（`Space f`）拷贝目标固定为启动时所在的工作目录，若目标位置已存在同名文件会中止拷贝并报错（避免覆盖）；tar 流中的符号链接、设备文件等非普通文件条目不会写出。
-- 运行容器（`Space N`）不会自动拉取镜像，镜像不存在时请先用 `Space p` 拉取。
+- Docker 模块需要当前所选后端可访问（本机 daemon、Podman socket 或远程 context）；连接不可用时页面会显示 Disconnected，按 `r` 重试或按 `b` 切换连接。
+- 容器文件浏览器（`f`）拷贝目标固定为启动时所在的工作目录，若目标位置已存在同名文件会中止拷贝并报错（避免覆盖）；tar 流中的符号链接、设备文件等非普通文件条目不会写出。
+- 运行容器（`N`）不会自动拉取镜像，镜像不存在时请先用 `p` 拉取。
 - Git 的 Pull / Push 依赖本机已配置好的 git 凭据与远端。
+- GitHub 模块依赖本机安装并登录的 `gh` CLI（`gh auth login`）与网络；列表最多显示最近 30 条，合并 / 关闭 / 评论 / 新建 Issue 等写操作需要对应仓库权限。
 - HTTP 模块仅支持 OpenCollection 1.0 YAML 工作区，不提供导入 / 导出或与 Bruno / Postman 同步；在包含多个集合的父目录启动时，子集合最多向下扫描两层。
 - 剪贴板复制依赖系统命令：macOS 使用 `pbcopy`，Linux 使用 `xclip`（X11）；Wayland 或未安装相应工具的环境可能复制失败。
 - 系统桌面通知依赖 `osascript`（macOS）或 `notify-send`（Linux）；缺少时仅显示应用内提醒。

@@ -21,7 +21,7 @@
 | `Space e` / `Space d`、`Space u` | Base64 编码 / 解码、URL-safe 切换 |
 | `Space r` | Diff 重新计算 / JWT 解码 / 刷新端口列表 |
 | `Space c` | 清空当前工具输入与输出 |
-| `y` | 复制结果 |
+| `y` | 复制结果；当前工具显示解析报错（JSON / Base64 / JWT）时复制报错信息 |
 | `/` | KillPort 按端口过滤（`Esc` 清除过滤） |
 | `x` / `Space X` / `Space K` | KillPort 结束选中进程 / 强制结束（-9）/ 按端口 Kill（均需确认） |
 | `j` / `k`、`gg` / `G`、`Ctrl+d` / `Ctrl+u` | 滚动或移动列表 / 表格选中 |

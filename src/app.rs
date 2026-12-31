@@ -7,18 +7,71 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Tabs},
 };
 use tokio::sync::mpsc;
+use unicode_width::UnicodeWidthStr;
 
+use crate::modules::utils::tools::{
+    MSG_ERROR_COPIED, MSG_ERROR_COPY_FAILED_PREFIX, copy_to_clipboard,
+};
 use crate::{
     action::Action,
     click::{self, Click, ClickTracker},
     config::GlobalAction,
     modules::{
-        Module, docker::DockerModule, git::GitModule, http::HttpModule, todo::TodoModule,
+        Module,
+        docker::DockerModule,
+        git::GitModule,
+        github::{GitHubModule, TAB_INDEX as TAB_GITHUB},
+        http::HttpModule,
+        ssh::SshModule,
+        todo::TodoModule,
         utils::UtilsModule,
     },
     telescope::{TelescopeState, TelescopeTarget},
     theme::{self, VimMode},
 };
+
+const HELP_PANEL_WIDTH_PERCENT: u16 = 58;
+const HELP_PANEL_MIN_WIDTH: u16 = 52;
+const HELP_PANEL_MARGIN_RIGHT: u16 = 1;
+const HELP_PANEL_MARGIN_BOTTOM: u16 = 2;
+const HELP_PANEL_BORDER_HEIGHT: u16 = 2;
+const HELP_SCROLL_STEP: u16 = 1;
+const HELP_PAGE_STEP: u16 = 8;
+const HELP_KEY_WIDTH: usize = 14;
+const HELP_TITLE_PREFIX: &str = " Help (↑↓ scroll · Esc / ";
+const HELP_TITLE_SUFFIX: &str = " to close) ";
+const HELP_SECTION_GLOBAL: &str = " Global Keybindings ";
+const HELP_SECTION_SPACE: &str = " Space Keys ";
+const HELP_SECTION_MODULE: &str = " Module Keybindings ";
+const HELP_SPACE_PREFIX: &str = "Space";
+const HELP_MODULE_TITLE_SUFFIX: &str = "Keybindings";
+const HELP_GLOBAL_TABS: &str = "Switch buffer (todo/docker/http/git/github/utils/ssh)";
+const HELP_GLOBAL_TELESCOPE: &str = "Telescope global fuzzy finder";
+const HELP_GLOBAL_COMMAND: &str = "Command mode (:q, :w, :send, :refresh, :http)";
+const HELP_GLOBAL_HELP: &str = "Toggle this floating help";
+const HELP_GLOBAL_QUIT: &str = "Quit";
+const HELP_QUIT_FALLBACK: &str = " / Ctrl+C";
+const HELP_SESSION_HINT: &str = "  Session (tab + selections) is saved automatically";
+const HELP_GLOBAL_ERROR_COPY_KEY: &str = "y";
+const HELP_GLOBAL_ERROR_COPY: &str = "Copy the visible error toast";
+
+const TOAST_TTL_INFO_TICKS: u8 = 24;
+const TOAST_TTL_ERROR_TICKS: u8 = 40;
+const CLI_TOAST_TTL_TICKS: u8 = 40;
+const TOAST_HEIGHT: u16 = 3;
+const TOAST_BOTTOM_MARGIN: u16 = 5;
+const TOAST_HORIZONTAL_MARGIN: u16 = 2;
+const TOAST_HORIZONTAL_PADDING: u16 = 6;
+const TOAST_BORDER_WIDTH: u16 = 2;
+const TOAST_TITLE_INFO: &str = " ● Info ";
+const TOAST_TITLE_ERROR: &str = " ⚠ Error ";
+const TOAST_ERROR_COPY_HINT: &str = " · y 复制 ";
+const TOAST_COPY_KEY: char = 'y';
+const CLI_TOAST_TITLE: &str = " ❯ Command ";
+
+const TAB_UTILS: usize = 5;
+const TAB_SSH: usize = 6;
+const TAB_COUNT: usize = 7;
 
 struct Toast {
     message: String,
@@ -26,20 +79,30 @@ struct Toast {
     ttl_ticks: u8,
 }
 
+/// Bottom-right preview of the native CLI command currently being executed.
+struct CliCommandToast {
+    command: String,
+    ttl_ticks: u8,
+}
+
 pub struct App {
     pub should_quit: bool,
     pub active_tab: usize,
     pub show_help: bool,
+    help_scroll: u16,
     pub command_mode: bool,
     pub command_buffer: String,
     toast: Option<Toast>,
+    cli_toast: Option<CliCommandToast>,
     command_history: Vec<String>,
     history_index: Option<usize>,
     docker: DockerModule,
     http: HttpModule,
     git: GitModule,
+    github: GitHubModule,
     utils: UtilsModule,
     todo: TodoModule,
+    ssh: SshModule,
     tick_count: u32,
     session_save_ticks: u32,
     click_tracker: ClickTracker,
@@ -94,6 +157,12 @@ impl App {
             .to_string_lossy()
             .to_string();
         git.register_repo(current_repo);
+        let mut github = GitHubModule::new();
+        github.restore_session(
+            session.github_sub_tab.as_deref(),
+            session.github_pull_filter.as_deref(),
+            session.github_issue_filter.as_deref(),
+        );
         let utils = UtilsModule::new();
         let mut todo = TodoModule::new();
         todo.restore_session(
@@ -107,33 +176,49 @@ impl App {
             session.todo_filter.as_deref(),
             session.todo_tag_filter.as_deref(),
         );
-        let active_tab = if session.active_tab < 5 {
+        let mut ssh = SshModule::new();
+        ssh.restore_session(
+            session.ssh_selected_host.as_deref(),
+            &session.ssh_recent_hosts,
+            &session.ssh_collections,
+            &session.ssh_host_notes,
+            session.ssh_active_collection.as_deref(),
+        );
+        let active_tab = if session.active_tab < TAB_COUNT {
             session.active_tab
         } else {
             0
         };
 
-        Self {
+        let mut app = Self {
             should_quit: false,
             active_tab,
             show_help: false,
+            help_scroll: 0,
             command_mode: false,
             command_buffer: String::new(),
             toast: None,
+            cli_toast: None,
             command_history: session.command_history,
             history_index: None,
             docker,
             http,
             git,
+            github,
             utils,
             todo,
+            ssh,
             tick_count: 0,
             session_save_ticks: (crate::config::get().session_save_secs * 1000
                 / crate::config::get().tick_ms)
                 .max(1) as u32,
             click_tracker: ClickTracker::new(),
             telescope: TelescopeState::new(),
+        };
+        if active_tab == TAB_GITHUB {
+            app.github.activate(tx);
         }
+        app
     }
 
     fn save_session(&self) {
@@ -149,6 +234,7 @@ impl App {
         let (todo_filter, todo_tag_filter) = self.todo.filter_snapshot();
         let git_session = self.git.session_snapshot();
         let (git_group_dirs, git_collapsed_dirs) = self.git.session_tree_snapshot();
+        let ssh_snapshot = self.ssh.session_snapshot();
         let session = crate::session::Session {
             active_tab: self.active_tab,
             docker_container_id: self.docker.session_container_id(),
@@ -185,6 +271,14 @@ impl App {
                     .to_string(),
             ),
             git_repos: self.git.registered_repos.clone(),
+            github_sub_tab: Some(self.github.session_tab_key().to_string()),
+            github_pull_filter: Some(self.github.session_pull_filter_key().to_string()),
+            github_issue_filter: Some(self.github.session_issue_filter_key().to_string()),
+            ssh_selected_host: ssh_snapshot.selected_host,
+            ssh_recent_hosts: ssh_snapshot.recent_hosts,
+            ssh_collections: ssh_snapshot.collections,
+            ssh_host_notes: ssh_snapshot.host_notes,
+            ssh_active_collection: ssh_snapshot.active_collection,
             command_history: self.command_history.clone(),
         };
         crate::session::save(&session);
@@ -196,7 +290,9 @@ impl App {
             1 => &self.docker,
             2 => &self.http,
             3 => &self.git,
-            _ => &self.utils,
+            TAB_GITHUB => &self.github,
+            TAB_UTILS => &self.utils,
+            _ => &self.ssh,
         }
     }
 
@@ -206,7 +302,9 @@ impl App {
             1 => &mut self.docker,
             2 => &mut self.http,
             3 => &mut self.git,
-            _ => &mut self.utils,
+            TAB_GITHUB => &mut self.github,
+            TAB_UTILS => &mut self.utils,
+            _ => &mut self.ssh,
         }
     }
 
@@ -220,6 +318,16 @@ impl App {
         }
     }
 
+    fn open_help(&mut self) {
+        self.show_help = true;
+        self.help_scroll = 0;
+    }
+
+    fn close_help(&mut self) {
+        self.show_help = false;
+        self.help_scroll = 0;
+    }
+
     fn open_telescope(&mut self) {
         let entries = crate::telescope::collect_entries(
             &self.http.collections,
@@ -228,6 +336,7 @@ impl App {
             &self.git.branches,
             &self.git.files,
             &self.todo.store.items,
+            &self.ssh.hosts,
         );
         self.telescope.open(entries);
     }
@@ -263,12 +372,16 @@ impl App {
                 self.git.select_file(&path, tx);
             }
             TelescopeTarget::UtilsTool(cmd) => {
-                self.active_tab = 4;
+                self.active_tab = TAB_UTILS;
                 self.utils.handle_command(cmd, tx);
             }
             TelescopeTarget::TodoItem(id) => {
                 self.active_tab = 0;
                 self.todo.select_item(id);
+            }
+            TelescopeTarget::SshHost(alias) => {
+                self.active_tab = TAB_SSH;
+                self.ssh.select_host(&alias);
             }
         }
     }
@@ -291,11 +404,17 @@ impl App {
             "git" | "4" => {
                 let _ = tx.send(Action::SwitchTab(3));
             }
-            "utils" | "5" => {
-                let _ = tx.send(Action::SwitchTab(4));
+            "github" | "5" => {
+                let _ = tx.send(Action::SwitchTab(TAB_GITHUB));
+            }
+            "utils" | "6" => {
+                let _ = tx.send(Action::SwitchTab(TAB_UTILS));
+            }
+            "ssh" | "7" => {
+                let _ = tx.send(Action::SwitchTab(TAB_SSH));
             }
             "help" | "h" => {
-                self.show_help = true;
+                self.open_help();
             }
             _ => {
                 if self.http.handle_api_command(cmd, tx) {
@@ -312,6 +431,24 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
+        // An embedded SSH terminal owns every key, including Ctrl+C / Ctrl+P / ':'.
+        if self.active_tab == TAB_SSH && self.ssh.session.is_some() {
+            let armed = self
+                .ssh
+                .session
+                .as_ref()
+                .is_some_and(|session| session.disconnect_armed);
+            if terminal_help_key(armed, key) {
+                if let Some(session) = &mut self.ssh.session {
+                    session.disconnect_armed = false;
+                }
+                self.open_help();
+                return;
+            }
+            self.ssh.handle_key(key, tx);
+            return;
+        }
+
         // Global Ctrl+C always quits
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             let _ = tx.send(Action::Quit);
@@ -412,13 +549,28 @@ impl App {
             return;
         }
 
-        // Help floating window
+        // Help floating panel
         if self.show_help {
-            if matches!(
-                key.code,
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')
-            ) {
-                self.show_help = false;
+            if crate::config::get().keymap.help.matches(key)
+                || matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+            {
+                self.close_help();
+            } else {
+                match key.code {
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.help_scroll = self.help_scroll.saturating_add(HELP_SCROLL_STEP);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.help_scroll = self.help_scroll.saturating_sub(HELP_SCROLL_STEP);
+                    }
+                    KeyCode::PageDown => {
+                        self.help_scroll = self.help_scroll.saturating_add(HELP_PAGE_STEP);
+                    }
+                    KeyCode::PageUp => {
+                        self.help_scroll = self.help_scroll.saturating_sub(HELP_PAGE_STEP);
+                    }
+                    _ => {}
+                }
             }
             return;
         }
@@ -426,6 +578,11 @@ impl App {
         // If active module is in INSERT / SEARCH / MODAL, delegate directly
         if self.current_module().is_capturing_input() {
             self.current_module_mut().handle_key(key, tx);
+            return;
+        }
+
+        // Any visible error toast can be copied with `y` before module shortcuts.
+        if copy_error_toast_if_requested(&mut self.toast, key, copy_to_clipboard) {
             return;
         }
 
@@ -438,7 +595,7 @@ impl App {
                     self.command_buffer.clear();
                     self.history_index = None;
                 }
-                GlobalAction::Help => self.show_help = true,
+                GlobalAction::Help => self.open_help(),
                 GlobalAction::Quit => {
                     let _ = tx.send(Action::Quit);
                 }
@@ -472,8 +629,11 @@ impl App {
                         let _ = tx.send(Action::SwitchTab(idx));
                     }
                 }
-                Click::CloseHelp => self.show_help = false,
-                Click::DismissToast => self.toast = None,
+                Click::CloseHelp => self.close_help(),
+                Click::DismissToast => {
+                    self.toast = None;
+                    self.cli_toast = None;
+                }
                 Click::CommandMode => {
                     if !self.command_mode {
                         self.command_mode = true;
@@ -501,6 +661,7 @@ impl App {
             }
             Action::Tick => {
                 self.tick_count = self.tick_count.wrapping_add(1);
+                self.current_module_mut().on_tick();
                 if self.tick_count.is_multiple_of(self.session_save_ticks) {
                     self.save_session();
                 }
@@ -511,9 +672,16 @@ impl App {
                         toast.ttl_ticks -= 1;
                     }
                 }
+                if let Some(cli) = &mut self.cli_toast {
+                    if cli.ttl_ticks == 0 {
+                        self.cli_toast = None;
+                    } else {
+                        cli.ttl_ticks -= 1;
+                    }
+                }
             }
             Action::SwitchTab(idx) => {
-                if *idx < 5 {
+                if *idx < TAB_COUNT {
                     self.active_tab = *idx;
                     self.save_session();
                 }
@@ -522,7 +690,13 @@ impl App {
                 self.toast = Some(Toast {
                     message: message.clone(),
                     is_error: *is_error,
-                    ttl_ticks: 12,
+                    ttl_ticks: toast_ttl_ticks(*is_error),
+                });
+            }
+            Action::CliCommand { command } => {
+                self.cli_toast = Some(CliCommandToast {
+                    command: command.clone(),
+                    ttl_ticks: CLI_TOAST_TTL_TICKS,
                 });
             }
             Action::ExecShell { .. }
@@ -530,15 +704,19 @@ impl App {
             | Action::Docker(_)
             | Action::Http(_)
             | Action::Git(_)
+            | Action::GitHub(_)
             | Action::Todo(_)
-            | Action::Utils(_) => {}
+            | Action::Utils(_)
+            | Action::Ssh(_) => {}
         }
 
         self.docker.update(action, tx);
         self.http.update(action, tx);
         self.git.update(action, tx);
+        self.github.update(action, tx);
         self.utils.update(action, tx);
         self.todo.update(action, tx);
+        self.ssh.update(action, tx);
     }
 
     pub fn render(&mut self, frame: &mut Frame) {
@@ -562,12 +740,21 @@ impl App {
         self.render_lualine(frame, chunks[2]);
         self.render_cmdline(frame, chunks[3]);
 
-        if let Some(toast) = &self.toast {
-            self.render_toast(frame, area, toast);
-        }
-
         if self.show_help {
             self.render_help_modal(frame, area);
+        }
+
+        if let Some(toast) = &self.toast {
+            let bottom_offset = if self.cli_toast.is_some() {
+                TOAST_HEIGHT
+            } else {
+                0
+            };
+            self.render_toast(frame, area, toast, bottom_offset);
+        }
+
+        if let Some(cli) = &self.cli_toast {
+            self.render_cli_toast(frame, area, cli);
         }
 
         if self.telescope.active {
@@ -576,7 +763,15 @@ impl App {
     }
 
     fn render_bufferline(&self, frame: &mut Frame, area: Rect) {
-        let title_strs = [" 1:todo ", " 2:docker ", " 3:http ", " 4:git ", " 5:utils "];
+        let title_strs = [
+            " 1:todo ",
+            " 2:docker ",
+            " 3:http ",
+            " 4:git ",
+            " 5:github ",
+            " 6:utils ",
+            " 7:ssh ",
+        ];
         let titles: Vec<Line> = title_strs.iter().map(|s| Line::from(*s)).collect();
 
         // Match ratatui's Tabs layout: padding_left(" ") + title + padding_right(" ") + divider("│").
@@ -683,14 +878,12 @@ impl App {
         );
     }
 
-    fn render_toast(&self, frame: &mut Frame, area: Rect, toast: &Toast) {
-        let width = (toast.message.len() as u16 + 6).min(area.width.saturating_sub(4));
-        let toast_area = Rect {
-            x: area.width.saturating_sub(width + 2),
-            y: area.height.saturating_sub(5),
-            width,
-            height: 3,
-        };
+    fn render_toast(&self, frame: &mut Frame, area: Rect, toast: &Toast, bottom_offset: u16) {
+        let mut width = toast_width(&toast.message, area.width);
+        if toast.is_error {
+            width = width.max(error_toast_min_width(area.width));
+        }
+        let toast_area = toast_rect(area, width, bottom_offset);
 
         let border_color = if toast.is_error {
             theme::red()
@@ -700,93 +893,441 @@ impl App {
 
         click::add(toast_area, Click::DismissToast);
         frame.render_widget(Clear, toast_area);
+        let title = if toast.is_error {
+            Line::from(vec![
+                Span::styled(
+                    TOAST_TITLE_ERROR,
+                    Style::default()
+                        .fg(border_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    TOAST_ERROR_COPY_HINT,
+                    Style::default().fg(theme::fg_muted()),
+                ),
+            ])
+        } else {
+            Line::from(Span::styled(
+                TOAST_TITLE_INFO,
+                Style::default()
+                    .fg(border_color)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        };
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(ratatui::widgets::BorderType::Rounded)
             .border_style(Style::default().fg(border_color))
             .style(Style::default().bg(theme::bg_float()))
-            .title(Span::styled(
-                if toast.is_error {
-                    " ⚠ Error "
-                } else {
-                    " ● Info "
-                },
-                Style::default()
-                    .fg(border_color)
-                    .add_modifier(Modifier::BOLD),
-            ));
+            .title(title);
         let p = Paragraph::new(toast.message.as_str())
             .block(block)
             .style(Style::default().fg(theme::fg()));
         frame.render_widget(p, toast_area);
     }
 
-    fn render_help_modal(&self, frame: &mut Frame, area: Rect) {
-        let modal_area = theme::centered_rect(area, 68, 30);
+    fn render_cli_toast(&self, frame: &mut Frame, area: Rect, cli: &CliCommandToast) {
+        let width = toast_width(&cli.command, area.width);
+        let toast_area = toast_rect(area, width, 0);
+        let border_color = theme::cyan();
 
+        click::add(toast_area, Click::DismissToast);
+        frame.render_widget(Clear, toast_area);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(ratatui::widgets::BorderType::Rounded)
+            .border_style(Style::default().fg(border_color))
+            .style(Style::default().bg(theme::bg_float()))
+            .title(Span::styled(
+                CLI_TOAST_TITLE,
+                Style::default()
+                    .fg(border_color)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        let p = Paragraph::new(cli.command.as_str())
+            .block(block)
+            .style(Style::default().fg(theme::fg()));
+        frame.render_widget(p, toast_area);
+    }
+
+    fn help_lines(&self) -> Vec<Line<'static>> {
         let km = &crate::config::get().keymap;
         let mut lines = vec![
             Line::from(Span::styled(
-                " Global Neovim Keybindings",
+                HELP_SECTION_GLOBAL,
                 Style::default()
                     .fg(theme::yellow())
                     .add_modifier(Modifier::BOLD),
             )),
-            Line::from(format!(
-                "  {}         Switch buffer (todo/docker/http/git/utils)",
-                km.tabs_hint()
-            )),
-            Line::from(format!(
-                "  {}        Telescope global fuzzy finder",
-                km.telescope.label()
-            )),
-            Line::from(format!(
-                "  {}             Command mode (:q, :w, :send, :refresh, :http)",
-                km.command.label()
-            )),
-            Line::from(format!(
-                "  {}             Toggle this floating help",
-                km.help.label()
-            )),
-            Line::from(format!("  {} / Ctrl+C    Quit", km.quit.label())),
-            Line::from("  Session (tab + selections) is saved automatically"),
-            Line::from(""),
-            Line::from(Span::styled(
-                match self.current_module().focus_context() {
-                    Some(ctx) => {
-                        format!(" {} · {} Keybindings", self.current_module().title(), ctx)
-                    }
-                    None => format!(" {} Keybindings", self.current_module().title()),
-                },
-                Style::default()
-                    .fg(theme::blue())
-                    .add_modifier(Modifier::BOLD),
-            )),
+            binding_line(&km.tabs_hint(), HELP_GLOBAL_TABS),
+            binding_line(&km.telescope.label(), HELP_GLOBAL_TELESCOPE),
+            binding_line(&km.command.label(), HELP_GLOBAL_COMMAND),
+            binding_line(&km.help.label(), HELP_GLOBAL_HELP),
+            binding_line(HELP_GLOBAL_ERROR_COPY_KEY, HELP_GLOBAL_ERROR_COPY),
+            binding_line(
+                &format!("{}{}", km.quit.label(), HELP_QUIT_FALLBACK),
+                HELP_GLOBAL_QUIT,
+            ),
+            Line::from(HELP_SESSION_HINT),
+            Line::default(),
         ];
 
-        for (k, d) in self.current_module().keybindings() {
-            lines.push(Line::from(vec![
-                Span::styled(format!("  {:<14}", k), Style::default().fg(theme::cyan())),
-                Span::styled(*d, Style::default().fg(theme::fg())),
-            ]));
-        }
+        let title = match self.current_module().focus_context() {
+            Some(ctx) => format!(
+                " {} · {} {}",
+                self.current_module().title(),
+                ctx,
+                HELP_MODULE_TITLE_SUFFIX
+            ),
+            None => format!(
+                " {} {}",
+                self.current_module().title(),
+                HELP_MODULE_TITLE_SUFFIX
+            ),
+        };
+        lines.push(Line::from(Span::styled(
+            title,
+            Style::default()
+                .fg(theme::blue())
+                .add_modifier(Modifier::BOLD),
+        )));
 
-        frame.render_widget(Clear, modal_area);
+        let (space, direct) = split_space_bindings(self.current_module().keybindings());
+        if !space.is_empty() {
+            lines.push(Line::from(Span::styled(
+                HELP_SECTION_SPACE,
+                Style::default()
+                    .fg(theme::green())
+                    .add_modifier(Modifier::BOLD),
+            )));
+            lines.extend(space.iter().map(|(k, d)| binding_line(k, d)));
+        }
+        if !direct.is_empty() {
+            lines.push(Line::from(Span::styled(
+                HELP_SECTION_MODULE,
+                Style::default()
+                    .fg(theme::magenta())
+                    .add_modifier(Modifier::BOLD),
+            )));
+            lines.extend(direct.iter().map(|(k, d)| binding_line(k, d)));
+        }
+        lines
+    }
+
+    fn render_help_modal(&self, frame: &mut Frame, area: Rect) {
+        let lines = self.help_lines();
+        let panel = help_panel_rect(area, lines.len());
+
         click::add(area, Click::CloseHelp);
+        frame.render_widget(Clear, panel);
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(ratatui::widgets::BorderType::Rounded)
             .border_style(Style::default().fg(theme::blue()))
             .style(Style::default().bg(theme::bg_float()))
             .title(Span::styled(
-                " ? Help (Esc / ? to close) ",
+                format!(
+                    "{}{}{}",
+                    HELP_TITLE_PREFIX,
+                    crate::config::get().keymap.help.label(),
+                    HELP_TITLE_SUFFIX
+                ),
                 Style::default()
                     .fg(theme::blue())
                     .add_modifier(Modifier::BOLD),
             ));
         let p = Paragraph::new(lines)
             .block(block)
-            .alignment(Alignment::Left);
-        frame.render_widget(p, modal_area);
+            .alignment(Alignment::Left)
+            .scroll((self.help_scroll, 0));
+        frame.render_widget(p, panel);
+    }
+}
+
+fn toast_ttl_ticks(is_error: bool) -> u8 {
+    if is_error {
+        TOAST_TTL_ERROR_TICKS
+    } else {
+        TOAST_TTL_INFO_TICKS
+    }
+}
+
+fn is_error_copy_key(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char(TOAST_COPY_KEY)
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+/// Copy the visible error toast when `y` is pressed; returns `true` when the
+/// key was consumed.
+fn copy_error_toast_if_requested(
+    toast: &mut Option<Toast>,
+    key: KeyEvent,
+    copy: impl FnOnce(&str) -> Result<(), String>,
+) -> bool {
+    if !is_error_copy_key(key) {
+        return false;
+    }
+    let Some(current) = toast.as_ref() else {
+        return false;
+    };
+    if !current.is_error {
+        return false;
+    }
+    let message = current.message.clone();
+    *toast = Some(match copy(&message) {
+        Ok(()) => Toast {
+            message: MSG_ERROR_COPIED.to_string(),
+            is_error: false,
+            ttl_ticks: toast_ttl_ticks(false),
+        },
+        Err(err) => Toast {
+            message: format!("{MSG_ERROR_COPY_FAILED_PREFIX}{err}"),
+            is_error: true,
+            ttl_ticks: toast_ttl_ticks(true),
+        },
+    });
+    true
+}
+
+/// Keep the error toast wide enough for its title including the `y` copy hint.
+fn error_toast_min_width(area_width: u16) -> u16 {
+    let title_width = UnicodeWidthStr::width(TOAST_TITLE_ERROR)
+        .saturating_add(UnicodeWidthStr::width(TOAST_ERROR_COPY_HINT));
+    let width = u16::try_from(title_width)
+        .unwrap_or(u16::MAX)
+        .saturating_add(TOAST_BORDER_WIDTH);
+    width.min(area_width.saturating_sub(TOAST_HORIZONTAL_MARGIN.saturating_mul(2)))
+}
+
+fn toast_width(message: &str, area_width: u16) -> u16 {
+    let text_width = u16::try_from(UnicodeWidthStr::width(message)).unwrap_or(u16::MAX);
+    text_width
+        .saturating_add(TOAST_HORIZONTAL_PADDING)
+        .min(area_width.saturating_sub(TOAST_HORIZONTAL_MARGIN.saturating_mul(2)))
+}
+
+fn toast_rect(area: Rect, width: u16, bottom_offset: u16) -> Rect {
+    Rect {
+        x: area
+            .right()
+            .saturating_sub(width.saturating_add(TOAST_HORIZONTAL_MARGIN)),
+        y: area
+            .bottom()
+            .saturating_sub(TOAST_BOTTOM_MARGIN.saturating_add(bottom_offset)),
+        width,
+        height: TOAST_HEIGHT,
+    }
+}
+
+fn help_panel_rect(area: Rect, line_count: usize) -> Rect {
+    let width =
+        (area.width.saturating_mul(HELP_PANEL_WIDTH_PERCENT) / 100).max(HELP_PANEL_MIN_WIDTH);
+    let height = (line_count as u16)
+        .saturating_add(HELP_PANEL_BORDER_HEIGHT)
+        .min(
+            area.height
+                .saturating_sub(HELP_PANEL_MARGIN_BOTTOM.saturating_add(1)),
+        );
+    theme::bottom_right_rect(
+        area,
+        width,
+        height,
+        HELP_PANEL_MARGIN_RIGHT,
+        HELP_PANEL_MARGIN_BOTTOM,
+    )
+}
+
+type Binding<'a> = (&'a str, &'a str);
+type BindingGroups<'a> = (Vec<Binding<'a>>, Vec<Binding<'a>>);
+
+fn split_space_bindings<'a>(bindings: &'a [Binding<'a>]) -> BindingGroups<'a> {
+    bindings
+        .iter()
+        .copied()
+        .partition(|(key, _)| key.starts_with(HELP_SPACE_PREFIX))
+}
+
+fn binding_line(key: &str, desc: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            format!("  {:<width$}", key, width = HELP_KEY_WIDTH),
+            Style::default().fg(theme::cyan()),
+        ),
+        Span::styled(desc.to_string(), Style::default().fg(theme::fg())),
+    ])
+}
+
+fn terminal_help_key(armed: bool, key: KeyEvent) -> bool {
+    armed
+        && key.code == KeyCode::Char(crate::modules::ssh::constants::KEY_HELP)
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_bracket_question_mark_opens_help_only_when_armed() {
+        let plain = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE);
+        let ctrl = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::CONTROL);
+        assert!(!terminal_help_key(false, plain));
+        assert!(terminal_help_key(true, plain));
+        assert!(!terminal_help_key(true, ctrl));
+        assert!(!terminal_help_key(
+            true,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)
+        ));
+    }
+
+    #[test]
+    fn split_space_bindings_groups_space_first() {
+        let entries: &[(&str, &str)] = &[
+            ("j/k", "Move"),
+            ("Space m", "Move item"),
+            ("Space / Enter", "Checkout"),
+            ("c", "Commit"),
+        ];
+        let (space, direct) = split_space_bindings(entries);
+        assert_eq!(
+            space,
+            vec![("Space m", "Move item"), ("Space / Enter", "Checkout")]
+        );
+        assert_eq!(direct, vec![("j/k", "Move"), ("c", "Commit")]);
+    }
+
+    #[test]
+    fn help_panel_anchors_bottom_right() {
+        let area = Rect::new(0, 0, 120, 40);
+        let panel = help_panel_rect(area, 20);
+        assert_eq!(panel.width, area.width * HELP_PANEL_WIDTH_PERCENT / 100);
+        assert_eq!(panel.height, 20 + HELP_PANEL_BORDER_HEIGHT);
+        assert_eq!(panel.right(), area.right() - HELP_PANEL_MARGIN_RIGHT);
+        assert_eq!(panel.bottom(), area.bottom() - HELP_PANEL_MARGIN_BOTTOM);
+    }
+
+    #[test]
+    fn help_panel_clamps_to_small_terminal() {
+        let area = Rect::new(0, 0, 40, 12);
+        let panel = help_panel_rect(area, 100);
+        assert!(panel.width > 0 && panel.height > 0);
+        assert!(panel.right() <= area.right());
+        assert!(panel.bottom() <= area.bottom() - HELP_PANEL_MARGIN_BOTTOM);
+    }
+
+    #[test]
+    fn toast_rect_anchors_bottom_right_and_stacks_command_preview() {
+        let area = Rect::new(0, 0, 120, 40);
+        let width = toast_width("git status --porcelain=v1", area.width);
+        let cli = toast_rect(area, width, 0);
+        assert_eq!(cli.right(), area.right() - TOAST_HORIZONTAL_MARGIN);
+        assert_eq!(cli.y, area.bottom() - TOAST_BOTTOM_MARGIN);
+        assert_eq!(cli.height, TOAST_HEIGHT);
+
+        let info = toast_rect(area, width, TOAST_HEIGHT);
+        assert_eq!(info.right(), cli.right());
+        assert_eq!(info.y + TOAST_HEIGHT, cli.y);
+    }
+
+    #[test]
+    fn toast_width_uses_display_width_and_clamps_to_area() {
+        assert_eq!(toast_width("命令", 120), 4 + TOAST_HORIZONTAL_PADDING);
+        assert_eq!(toast_width("a long message", 12), 8);
+    }
+
+    #[test]
+    fn error_toast_stays_longer_than_info_toast() {
+        assert!(toast_ttl_ticks(true) > toast_ttl_ticks(false));
+        assert_eq!(toast_ttl_ticks(true), TOAST_TTL_ERROR_TICKS);
+        assert_eq!(toast_ttl_ticks(false), TOAST_TTL_INFO_TICKS);
+    }
+
+    fn plain_key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn error_toast(message: &str) -> Toast {
+        Toast {
+            message: message.to_string(),
+            is_error: true,
+            ttl_ticks: TOAST_TTL_ERROR_TICKS,
+        }
+    }
+
+    #[test]
+    fn error_toast_copies_full_message_with_y_and_confirms() {
+        let mut toast = Some(error_toast("fatal: a long error message"));
+        let mut copied = None;
+        let consumed =
+            copy_error_toast_if_requested(&mut toast, plain_key(KeyCode::Char('y')), |text| {
+                copied = Some(text.to_string());
+                Ok(())
+            });
+        assert!(consumed);
+        assert_eq!(copied.as_deref(), Some("fatal: a long error message"));
+        let toast = toast.expect("confirmation toast");
+        assert_eq!(toast.message, MSG_ERROR_COPIED);
+        assert!(!toast.is_error);
+        assert_eq!(toast.ttl_ticks, TOAST_TTL_INFO_TICKS);
+    }
+
+    #[test]
+    fn error_toast_copy_reports_clipboard_failure() {
+        let mut toast = Some(error_toast("boom"));
+        let consumed =
+            copy_error_toast_if_requested(&mut toast, plain_key(KeyCode::Char('y')), |_| {
+                Err("no clipboard".to_string())
+            });
+        assert!(consumed);
+        let toast = toast.expect("failure toast");
+        assert!(toast.is_error);
+        assert_eq!(
+            toast.message,
+            format!("{MSG_ERROR_COPY_FAILED_PREFIX}no clipboard")
+        );
+    }
+
+    #[test]
+    fn error_toast_copy_ignores_non_error_toast_and_other_keys() {
+        let mut info = Some(Toast {
+            message: "saved".to_string(),
+            is_error: false,
+            ttl_ticks: TOAST_TTL_INFO_TICKS,
+        });
+        assert!(!copy_error_toast_if_requested(
+            &mut info,
+            plain_key(KeyCode::Char('y')),
+            |_| Ok(())
+        ));
+        assert_eq!(info.as_ref().unwrap().message, "saved");
+
+        let mut error = Some(error_toast("boom"));
+        assert!(!copy_error_toast_if_requested(
+            &mut error,
+            plain_key(KeyCode::Char('Y')),
+            |_| Ok(())
+        ));
+        assert!(!copy_error_toast_if_requested(
+            &mut error,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+            |_| Ok(())
+        ));
+        assert_eq!(error.as_ref().unwrap().message, "boom");
+
+        let mut none: Option<Toast> = None;
+        assert!(!copy_error_toast_if_requested(
+            &mut none,
+            plain_key(KeyCode::Char('y')),
+            |_| Ok(())
+        ));
+    }
+
+    #[test]
+    fn error_toast_min_width_fits_title_hint() {
+        assert!(error_toast_min_width(120) >= 20);
+        assert_eq!(error_toast_min_width(10), 6);
+        assert_eq!(error_toast_min_width(u16::MAX), error_toast_min_width(120));
     }
 }

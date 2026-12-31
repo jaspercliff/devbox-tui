@@ -54,8 +54,9 @@ fn test_restore_refreshes_completed_at_and_keeps_repo_collection() {
     let stamp = it.completed_at.clone().expect("completed_at refreshed");
     assert_ne!(stamp, "2026-01-01 09:00");
     assert_eq!(parse_stamp(&stamp).unwrap().date(), today_date());
-    // Not immediately re-archived by the stale check.
-    assert_eq!(m.auto_archive_stale(None), 0);
+    // The restored item stays out of the archive until the next weekly run.
+    m.store.last_auto_archive = Some(now_stamp());
+    assert_eq!(m.auto_archive_weekly(None), 0);
 
     // A collection that no longer exists is dropped on restore.
     let mut ghost = item(2, "ghost", TodoStatus::Done);
@@ -116,13 +117,13 @@ fn test_corrupt_store_is_backed_up_and_warns() {
 #[test]
 fn test_priority_cycle_and_command() {
     let (mut m, tx, _rx) = module_with(vec![item(1, "task", TodoStatus::Todo)]);
-    leader(&mut m, 'p', &tx);
+    action(&mut m, 'p', &tx);
     assert_eq!(find(&m, 1).priority, Some(Priority::High));
-    leader(&mut m, 'p', &tx);
+    action(&mut m, 'p', &tx);
     assert_eq!(find(&m, 1).priority, Some(Priority::Medium));
-    leader(&mut m, 'p', &tx);
+    action(&mut m, 'p', &tx);
     assert_eq!(find(&m, 1).priority, Some(Priority::Low));
-    leader(&mut m, 'p', &tx);
+    action(&mut m, 'p', &tx);
     assert_eq!(find(&m, 1).priority, None);
 
     assert!(m.handle_command("priority high", &tx));
@@ -139,7 +140,7 @@ fn test_due_presets_custom_and_clear() {
     let (mut m, tx, _rx) = module_with(vec![item(1, "task", TodoStatus::Todo)]);
     let today = today_date();
 
-    leader(&mut m, 'D', &tx);
+    action(&mut m, 'D', &tx);
     assert!(matches!(
         m.modal,
         TodoModal::DuePicker { ref ids, selected: 0 } if ids == &vec![1]
@@ -151,7 +152,7 @@ fn test_due_presets_custom_and_clear() {
     );
 
     // Pick "明天" (index 1).
-    leader(&mut m, 'D', &tx);
+    action(&mut m, 'D', &tx);
     m.handle_key(key(KeyCode::Char('j')), &tx);
     m.handle_key(key(KeyCode::Enter), &tx);
     let tomorrow = today + chrono::Duration::days(1);
@@ -183,7 +184,7 @@ fn test_due_input_parsing() {
 #[test]
 fn test_notes_editor_sets_and_clears() {
     let (mut m, tx, _rx) = module_with(vec![item(1, "task", TodoStatus::Todo)]);
-    leader(&mut m, 'n', &tx);
+    action(&mut m, 'N', &tx);
     assert!(matches!(m.modal, TodoModal::Notes { id: 1, .. }));
     type_chars(&mut m, "call bob", &tx);
     m.handle_key(key(KeyCode::Enter), &tx);
@@ -200,7 +201,7 @@ fn test_snooze_picker_advances_reminder() {
     a.remind_at = Some("2020-01-01 00:00".to_string());
     a.remind_fired = true;
     let (mut m, tx, _rx) = module_with(vec![a]);
-    leader(&mut m, 'z', &tx);
+    action(&mut m, 'z', &tx);
     assert!(matches!(
         m.modal,
         TodoModal::SnoozePicker { id: 1, selected: 0 }
@@ -217,7 +218,7 @@ fn test_snooze_picker_advances_reminder() {
 #[test]
 fn test_subtasks_add_toggle_and_detail() {
     let (mut m, tx, _rx) = module_with(vec![item(1, "task", TodoStatus::Todo)]);
-    leader(&mut m, 's', &tx);
+    action(&mut m, 's', &tx);
     assert!(matches!(
         m.modal,
         TodoModal::Subtasks { id: 1, selected: 0 }
@@ -240,7 +241,7 @@ fn test_subtasks_add_toggle_and_detail() {
     assert!(!find(&m, 1).subtasks[1].done);
 
     // Edit a subtask title.
-    press(&mut m, "i", &tx);
+    press(&mut m, "r", &tx);
     assert!(matches!(
         m.modal,
         TodoModal::SubtaskInput {
@@ -263,7 +264,7 @@ fn test_subtasks_add_toggle_and_detail() {
     m.handle_key(key(KeyCode::Esc), &tx);
     assert_eq!(m.modal, TodoModal::None);
 
-    leader(&mut m, 'd', &tx);
+    action(&mut m, 'd', &tx);
     assert!(matches!(m.modal, TodoModal::Detail { id: 1, .. }));
     m.handle_key(key(KeyCode::Esc), &tx);
     assert_eq!(m.modal, TodoModal::None);
@@ -288,12 +289,12 @@ fn test_repeating_task_spawns_next_occurrence_with_subtasks() {
     a.collection = Some("work".to_string());
     let (mut m, tx, _rx) = module_with(vec![a]);
 
-    leader(&mut m, 'q', &tx);
+    action(&mut m, 'Q', &tx);
     assert_eq!(find(&m, 1).task_repeat, Some(ReminderRepeat::Daily));
 
     // Todo → InProgress → Done.
-    leader(&mut m, 'l', &tx);
-    leader(&mut m, 'l', &tx);
+    action(&mut m, 'L', &tx);
+    action(&mut m, 'L', &tx);
     assert_eq!(find(&m, 1).status, TodoStatus::Done);
     assert!(find(&m, 1).completed_at.is_some());
     assert_eq!(m.store.items.len(), 2);
@@ -362,6 +363,8 @@ fn test_multi_select_batch_operations_and_undo() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     });
     assert_eq!(m.board_column, TodoColumn::Todo);
     assert_eq!(m.board_selected, 0);
@@ -374,13 +377,13 @@ fn test_multi_select_batch_operations_and_undo() {
     assert_eq!(m.target_ids(), vec![1, 2]);
 
     // Batch priority.
-    leader(&mut m, 'p', &tx);
+    action(&mut m, 'p', &tx);
     assert_eq!(find(&m, 1).priority, Some(Priority::High));
     assert_eq!(find(&m, 2).priority, Some(Priority::High));
     assert_eq!(find(&m, 3).priority, None);
 
     // Batch tags open the Tags modal with both ids and append to both.
-    leader(&mut m, 't', &tx);
+    action(&mut m, 't', &tx);
     assert!(matches!(
         m.modal,
         TodoModal::Tags { ref ids, .. } if ids == &vec![1, 2]
@@ -392,7 +395,7 @@ fn test_multi_select_batch_operations_and_undo() {
     assert!(find(&m, 3).tags.is_empty());
 
     // Batch move through the picker (option 0 = uncategorized, 1 = work).
-    leader(&mut m, 'm', &tx);
+    action(&mut m, 'm', &tx);
     assert!(matches!(
         m.modal,
         TodoModal::MovePicker { ref ids, selected: 0 } if ids == &vec![1, 2]
@@ -436,12 +439,14 @@ fn test_move_picker_offers_repo_collections() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     });
     assert_eq!(
         m.move_targets(),
         vec![None, Some("work".to_string()), Some("repo".to_string())]
     );
-    leader(&mut m, 'm', &tx);
+    action(&mut m, 'm', &tx);
     press(&mut m, "jj", &tx);
     m.handle_key(key(KeyCode::Enter), &tx);
     assert_eq!(find(&m, 1).collection.as_deref(), Some("repo"));
@@ -484,6 +489,8 @@ fn test_filter_matches_notes_branch_collection_and_tags() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     });
     // Need All scope so collection matching is visible.
     for (query, expected) in [
@@ -674,6 +681,8 @@ fn test_command_aliases_for_new_features() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     });
     assert!(m.handle_command("move work", &tx));
     assert_eq!(find(&m, 1).collection.as_deref(), Some("work"));
@@ -703,6 +712,8 @@ fn test_store_version_and_rotating_backup() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     };
     super::super::state::save_to(&path, &store);
     assert_eq!(load_from(&path).version, STORE_VERSION);
@@ -821,7 +832,7 @@ fn test_subtask_o_inserts_after_selected() {
         },
     ];
     let (mut m, tx, _rx) = module_with(vec![a]);
-    leader(&mut m, 's', &tx);
+    action(&mut m, 's', &tx);
     // Row 0 is the parent itself (`own`).
     assert!(matches!(
         m.modal,
@@ -886,7 +897,7 @@ fn test_subtask_modal_own_row_is_first_and_selectable() {
         done: false,
     }];
     let (mut m, tx, _rx) = module_with(vec![a]);
-    leader(&mut m, 's', &tx);
+    action(&mut m, 's', &tx);
     assert!(matches!(
         m.modal,
         TodoModal::Subtasks { id: 1, selected: 0 }
@@ -914,13 +925,13 @@ fn test_subtask_modal_own_row_is_first_and_selectable() {
         TodoModal::Subtasks { id: 1, selected: 1 }
     ));
 
-    // `i` / `x` on `own` are rejected and change nothing.
+    // `r` / `x` on `own` are rejected and change nothing.
     press(&mut m, "k", &tx);
     assert!(matches!(
         m.modal,
         TodoModal::Subtasks { id: 1, selected: 0 }
     ));
-    press(&mut m, "i", &tx);
+    press(&mut m, "r", &tx);
     assert!(matches!(
         m.modal,
         TodoModal::Subtasks { id: 1, selected: 0 }
@@ -976,8 +987,8 @@ fn test_board_selects_inline_subtasks_and_operates() {
     m.handle_key(key(KeyCode::Char(' ')), &tx);
     assert!(!find(&m, 1).subtasks[0].done);
 
-    // `i` edits the focused subtask and returns to the board with it selected.
-    press(&mut m, "i", &tx);
+    // `r` edits the focused subtask and returns to the board with it selected.
+    press(&mut m, "r", &tx);
     assert!(matches!(
         m.modal,
         TodoModal::SubtaskInput {
@@ -1116,6 +1127,8 @@ fn test_archive_all_done_in_repo_collection_only_archives_scope() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     });
     m.sidebar_selected = m
         .sidebar_entries()
@@ -1172,6 +1185,8 @@ fn test_save_failure_sets_error_and_surfaces_toast() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     };
     assert!(super::super::state::save_to_checked(&blocked, &store).is_err());
 
@@ -1394,6 +1409,8 @@ fn test_reminder_list_missed_upcoming_and_jump() {
         last_collection: None,
         saved_filters: Vec::new(),
         collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
     });
     assert_eq!(m.check_reminders(None), 0);
     assert_eq!(m.missed_reminders, vec![1]);
@@ -1685,14 +1702,14 @@ fn test_board_sort_views_are_read_only_and_preserve_selection() {
     m.set_board_sort(BoardSort::Manual, &tx);
     assert_eq!(ids(&m), vec![1, 2, 3]);
 
-    // Command and leader key cycle reach the same states.
+    // Command and direct action key cycle reach the same states.
     assert!(m.handle_command("sort due", &tx));
     assert_eq!(m.board_sort, BoardSort::Due);
     assert!(m.handle_command("sort manual", &tx));
     assert_eq!(m.board_sort, BoardSort::Manual);
-    leader(&mut m, 'O', &tx);
+    action(&mut m, 'O', &tx);
     assert_eq!(m.board_sort, BoardSort::Priority);
-    leader(&mut m, 'O', &tx);
+    action(&mut m, 'O', &tx);
     assert_eq!(m.board_sort, BoardSort::Due);
     assert!(m.handle_command("sort invalid", &tx));
     assert_eq!(m.board_sort, BoardSort::Due);
@@ -1910,10 +1927,14 @@ fn test_dd_is_gone_and_x_deletes_todo_and_collection() {
     let (mut m, tx, _rx) = module_with(vec![item(1, "one", TodoStatus::Todo)]);
     m.store.collections = vec!["work".to_string()];
 
-    // Board: `dd` no longer opens or confirms a delete; `x` still asks.
+    // Board: `d` opens the read-only detail view (not a delete prefix); `x` still asks.
     m.focus = TodoFocus::List;
     press(&mut m, "d", &tx);
+    assert!(matches!(m.modal, TodoModal::Detail { id: 1, .. }));
+    m.handle_key(key(KeyCode::Esc), &tx);
     press(&mut m, "d", &tx);
+    assert!(matches!(m.modal, TodoModal::Detail { id: 1, .. }));
+    m.handle_key(key(KeyCode::Esc), &tx);
     assert_eq!(m.modal, TodoModal::None);
     assert_eq!(m.store.items.len(), 1);
     press(&mut m, "x", &tx);
@@ -1925,13 +1946,9 @@ fn test_dd_is_gone_and_x_deletes_todo_and_collection() {
     m.handle_key(key(KeyCode::Delete), &tx);
     assert_eq!(m.modal, TodoModal::None);
 
-    // Sidebar: `dd` does nothing; `x` opens the collection delete confirm.
+    // Sidebar: `x` opens the collection delete confirm (never deletes directly).
     m.select_sidebar(1);
     m.focus = TodoFocus::Sidebar;
-    press(&mut m, "d", &tx);
-    press(&mut m, "d", &tx);
-    assert_eq!(m.modal, TodoModal::None);
-    assert_eq!(m.store.collections, vec!["work".to_string()]);
     press(&mut m, "x", &tx);
     assert_eq!(
         m.modal,
@@ -1939,4 +1956,95 @@ fn test_dd_is_gone_and_x_deletes_todo_and_collection() {
             name: "work".to_string()
         }
     );
+}
+
+#[test]
+fn test_r_renames_todo_title_and_collection() {
+    let (mut m, tx, _rx) = module_with(vec![item(1, "old", TodoStatus::Todo)]);
+    m.store.collections = vec!["work".to_string()];
+
+    // Board: `r` opens the title editor, `i` no longer does.
+    press(&mut m, "i", &tx);
+    assert_eq!(m.modal, TodoModal::None);
+    press(&mut m, "r", &tx);
+    assert!(matches!(m.modal, TodoModal::Edit { id: 1, .. }));
+    for _ in 0.."old".len() {
+        m.handle_key(key(KeyCode::Backspace), &tx);
+    }
+    for ch in "new".chars() {
+        m.handle_key(key(KeyCode::Char(ch)), &tx);
+    }
+    m.handle_key(key(KeyCode::Enter), &tx);
+    assert_eq!(m.modal, TodoModal::None);
+    assert_eq!(find(&m, 1).title, "new");
+
+    // Sidebar: `r` opens the rename-collection modal for a user collection.
+    m.handle_key(key(KeyCode::Tab), &tx);
+    assert_eq!(m.focus, TodoFocus::Sidebar);
+    m.select_sidebar(1);
+    assert_eq!(
+        m.current_entry(),
+        SidebarEntry::Collection("work".to_string())
+    );
+    press(&mut m, "r", &tx);
+    assert!(matches!(
+        m.modal,
+        TodoModal::RenameCollection { ref old, .. } if old == "work"
+    ));
+    m.handle_key(key(KeyCode::Esc), &tx);
+}
+
+#[test]
+fn test_direct_action_keys_replace_space_prefix() {
+    let mut a = item(1, "one", TodoStatus::Todo);
+    a.subtasks = vec![
+        Subtask {
+            title: "first".to_string(),
+            done: false,
+        },
+        Subtask {
+            title: "second".to_string(),
+            done: false,
+        },
+    ];
+    let b = item(2, "two", TodoStatus::Todo);
+    let (mut m, tx, _rx) = module_with(vec![a, b]);
+    m.focus = TodoFocus::List;
+    m.board_column = TodoColumn::Todo;
+    m.board_selected = 0;
+
+    // `S` selects every todo in the current column.
+    action(&mut m, 'S', &tx);
+    assert_eq!(m.multi_selected.len(), 2);
+    m.handle_key(key(KeyCode::Esc), &tx);
+    assert!(m.multi_selected.is_empty());
+
+    // `R` opens the reminder picker; `C` cycles the reminder repeat rule.
+    action(&mut m, 'R', &tx);
+    assert!(matches!(m.modal, TodoModal::ReminderPicker { .. }));
+    m.handle_key(key(KeyCode::Esc), &tx);
+    action(&mut m, 'C', &tx);
+    assert_eq!(find(&m, 1).remind_repeat, Some(ReminderRepeat::Daily));
+
+    // `V` toggles the archive view without a prefix.
+    action(&mut m, 'V', &tx);
+    assert_eq!(m.current_entry(), SidebarEntry::Archive);
+    action(&mut m, 'V', &tx);
+    assert_eq!(m.current_entry(), SidebarEntry::All);
+
+    // `I` opens the Markdown import dialog (`i` stays for archive restore).
+    action(&mut m, 'I', &tx);
+    assert!(matches!(m.modal, TodoModal::ImportMarkdown { .. }));
+    m.handle_key(key(KeyCode::Esc), &tx);
+
+    // Focused inline subtask rows reorder with direct `J` / `K`.
+    m.focus = TodoFocus::List;
+    m.board_column = TodoColumn::Todo;
+    m.board_selected = 0;
+    press(&mut m, "j", &tx);
+    assert_eq!(m.selected_subtask, Some(0));
+    action(&mut m, 'J', &tx);
+    assert_eq!(m.selected_subtask, Some(1));
+    assert_eq!(find(&m, 1).subtasks[0].title, "second");
+    assert_eq!(find(&m, 1).subtasks[1].title, "first");
 }

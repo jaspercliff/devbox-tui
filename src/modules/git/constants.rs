@@ -4,7 +4,15 @@
 pub const GIT_BIN: &str = "git";
 pub const ENV_GIT_SEQUENCE_EDITOR: &str = "GIT_SEQUENCE_EDITOR";
 pub const ENV_GIT_EDITOR: &str = "GIT_EDITOR";
+pub const ENV_GIT_TERMINAL_PROMPT: &str = "GIT_TERMINAL_PROMPT";
+pub const ENV_GIT_TERMINAL_PROMPT_OFF: &str = "0";
+pub const ENV_GCM_INTERACTIVE: &str = "GCM_INTERACTIVE";
+pub const ENV_GCM_INTERACTIVE_NEVER: &str = "never";
 pub const EDITOR_NOOP: &str = "true";
+pub const GIT_NON_INTERACTIVE_ENV: [(&str, &str); 2] = [
+    (ENV_GIT_TERMINAL_PROMPT, ENV_GIT_TERMINAL_PROMPT_OFF),
+    (ENV_GCM_INTERACTIVE, ENV_GCM_INTERACTIVE_NEVER),
+];
 
 // ── Hidden Git editor messages ─────────────────────────────────────────────
 pub const MSG_MISSING_EDITOR_SOURCE: &str = "Missing editor source path";
@@ -22,7 +30,8 @@ pub const CMD_GRAPH_LOG: &[&str] = &[
     "log",
     "--graph",
     "--decorate",
-    "--all",
+    ARG_EXCLUDE_REMOTES,
+    ARG_ALL,
     "-n",
     "100",
     "--pretty=format:%h%x1f%an%x1f%ar%x1f%D%x1f%s",
@@ -55,6 +64,7 @@ pub const CMD_IS_ANCESTOR: &[&str] = &["merge-base", "--is-ancestor"];
 pub const CMD_REV_PARSE_SPEC: &[&str] = &["rev-parse"];
 pub const CMD_WORKTREE_ADD: &[&str] = &["worktree", "add"];
 pub const CMD_WORKTREE_REMOVE: &[&str] = &["worktree", "remove"];
+pub const ARG_FORCE: &str = "--force";
 pub const CMD_ADD: &[&str] = &["add", "--"];
 pub const CMD_ADD_ALL_PATH: &[&str] = &["add", "-A", "--"];
 pub const CMD_ADD_ALL: &[&str] = &["add", "-A"];
@@ -76,6 +86,8 @@ pub const CMD_STASH_POP: &[&str] = &["stash", "pop"];
 pub const CMD_STASH_DROP: &[&str] = &["stash", "drop"];
 pub const CMD_STASH_SHOW: &[&str] = &["stash", "show", "-p"];
 pub const CMD_MERGE_ABORT: &[&str] = &["merge", "--abort"];
+pub const CMD_COMMIT_NO_EDIT: &[&str] = &["commit", "--no-edit"];
+pub const CMD_LS_FILES_UNMERGED: &[&str] = &["ls-files", "--unmerged"];
 
 // ── Git state files inside the git dir ─────────────────────────────────────
 pub const FILE_MERGE_HEAD: &str = "MERGE_HEAD";
@@ -168,6 +180,8 @@ pub const MSG_RESOLVED_OURS: &str = "Resolved (ours): ";
 pub const MSG_RESOLVED_THEIRS: &str = "Resolved (theirs): ";
 pub const MSG_MARKED_RESOLVED: &str = "Marked resolved: ";
 pub const MSG_MERGE_ABORTED: &str = "Merge aborted";
+pub const MSG_MERGE_CONCLUDED: &str = "Merge concluded";
+pub const MSG_MERGE_CONFLICTS_REMAIN: &str = "Resolve remaining conflicts before merging";
 pub const MSG_REBASE_ABORTED: &str = "Rebase aborted";
 pub const MSG_CHERRY_PICK_ABORTED: &str = "Cherry-pick aborted";
 pub const MSG_CHERRY_PICK_CONTINUED: &str = "Cherry-pick continued";
@@ -179,6 +193,37 @@ pub const MSG_REVERTED: &str = "Reverted ";
 pub const MSG_REBASE_DONE: &str = "Interactive rebase completed";
 pub const MSG_WORKTREE_ADDED: &str = "Added worktree ";
 pub const MSG_WORKTREE_REMOVED: &str = "Removed worktree ";
+pub const MSG_WORKTREE_REMOVE_WARNING: &str =
+    "Uncommitted changes and untracked files in this worktree will be discarded.";
+pub const TITLE_REMOVE_WORKTREE: &str = " ⚠ Remove Worktree ";
+pub const TITLE_REMOVE_WORKTREE_AND_BRANCH: &str = " ⚠ Remove Worktree & Delete Branch ";
+pub const MSG_REMOVE_WORKTREE_QUESTION: &str = "Remove worktree '{path}'?";
+pub const MSG_REMOVE_WORKTREE_BRANCH_LINE: &str = "Branch: {branch} · d: also delete branch";
+pub const MSG_BRANCH_IN_WORKTREE_LINE: &str = "Checked out in worktree: {path}";
+pub const MSG_REMOVE_WORKTREE_AND_BRANCH_WARNING: &str = "Both the worktree and branch '{branch}' (including uncommitted changes and unmerged commits) will be deleted.";
+pub const LABEL_WORKTREE_UNMERGED: &str = " ⚠ unmerged ";
+pub const MSG_WORKTREE_BRANCH_UNMERGED: &str =
+    "Branch '{branch}' has unmerged commits; deleting it will discard them.";
+pub const LABEL_REMOVE_AND_DELETE_CONFIRM: &str = " Remove & Delete ";
+pub const MSG_WORKTREE_REMOVE_CURRENT_REASON: &str = "This worktree is the repository currently open in xdeck. Switch to another worktree before removing it.";
+pub const MSG_WORKTREE_REMOVE_MAIN_REASON: &str =
+    "Git does not allow removing the main working tree. Remove a linked worktree instead.";
+pub const TITLE_WORKTREE_REMOVE_BLOCKED: &str = " ⚠ Cannot Remove Worktree ";
+/// Braille spinner frames shown right of the branch badge during push / pull.
+pub const GIT_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const TITLE_BRANCH_DELETE_BLOCKED: &str = " ⚠ Cannot Delete Branch ";
+pub const MSG_BRANCH_USED_BY_WORKTREE: &str = "This branch is checked out in the worktree at '{path}'. Switch that worktree to another branch or remove it first.";
+pub const MSG_BRANCH_NOT_FULLY_MERGED: &str = "This branch has commits that are not merged into the current branch. Merge it first, then delete it.";
+pub const GIT_ERROR_USED_BY_WORKTREE: &str = "used by worktree at ";
+pub const GIT_ERROR_NOT_FULLY_MERGED: &str = "not fully merged";
+pub const GIT_ERROR_QUOTE: char = '\'';
+pub const HINT_WORKTREE_REMOVE_CLOSE: &str = " Enter / Esc ";
+pub const LABEL_WORKTREE_REMOVE_CLOSE: &str = " Close ";
+pub const HINT_WORKTREE_REMOVE_COPY: &str = " · y 复制 ";
+pub const WORKTREE_ERROR_MODAL_MIN_WIDTH: u16 = 60;
+pub const WORKTREE_ERROR_MODAL_HEIGHT: u16 = 11;
+pub const WORKTREE_ERROR_FOOTER_HEIGHT: u16 = 2;
+pub const MODAL_HORIZONTAL_PADDING: u16 = 8;
 pub const MSG_SWITCHED_REPO: &str = "Switched repository to ";
 pub const MSG_STAGED_HUNK: &str = "Staged hunk in ";
 pub const MSG_UNSTAGED_HUNK: &str = "Unstaged hunk in ";
@@ -188,8 +233,6 @@ pub const MSG_NO_DIFF: &str = "No diff for hunk staging";
 pub const MSG_CLEAN_TREE: &str = "Working tree clean.";
 pub const MSG_NO_STASHES: &str = "No stashes. Press 's' to stash current changes.";
 pub const MSG_NO_WORKTREES: &str = "No worktrees found.";
-pub const INFO_BRANCH: &str =
-    "Branch: {name}\nCurrent: {current}\n\nPress [Enter] to checkout this branch.";
 pub const INFO_WORKTREE: &str =
     "Worktree: {path}\nBranch: {branch}\nHEAD: {head}\n\nPress [Enter] to switch.";
 
@@ -209,10 +252,6 @@ pub const ERR_DETAIL_PREFIX: &str = "Error: ";
 pub const MSG_HUNK_STAGING: &str = "Hunk staging: {path} ({hunks} hunks)";
 pub const MSG_NO_CONFLICTS: &str = "No conflicted files to resolve";
 pub const ERR_DIR_HAS_CONFLICTS: &str = "Cannot stage a directory containing conflicted files";
-pub const MSG_PULLING: &str = "Running git pull...";
-pub const MSG_PUSHING: &str = "Running git push...";
-pub const PH_NAME: &str = "{name}";
-pub const PH_CURRENT: &str = "{current}";
 pub const PH_PATH: &str = "{path}";
 pub const PH_BRANCH: &str = "{branch}";
 pub const PH_HEAD: &str = "{head}";
@@ -251,6 +290,9 @@ pub const CMP_MARKER_NEW_FILE: &str = "+++ ";
 pub const CMP_MARKER_OLD_LINE: char = '-';
 pub const CMP_MARKER_NEW_LINE: char = '+';
 pub const CMP_MARKER_CONTEXT_LINE: char = ' ';
+pub const CMP_TAB_CHAR: char = '\t';
+pub const CMP_TAB_WIDTH: usize = 4;
+pub const CMP_CONTROL_PLACEHOLDER: char = ' ';
 pub const CMP_GUTTER_MODIFIED: &str = "≠";
 pub const CMP_GUTTER_REMOVED: &str = "-";
 pub const CMP_GUTTER_ADDED: &str = "+";
@@ -268,9 +310,11 @@ pub const CMP_GUTTER_WIDTH: u16 = CMP_GUTTER_MARKER_WIDTH
 pub const CMP_TITLE_BEFORE: &str = "Before";
 pub const CMP_TITLE_AFTER: &str = "After";
 pub const CMP_TITLE_OURS: &str = "Ours";
-pub const CMP_TITLE_RESULT: &str = "Result";
+pub const CMP_TITLE_RESULT: &str = "Final Result";
 pub const CMP_TITLE_THEIRS: &str = "Theirs";
 pub const CMP_TITLE_CONFLICT: &str = "Merge Conflict";
+pub const CMP_CONFLICT_KEY_HINT: &str = " · h Left · l Right · b Both · Enter Apply";
+pub const CMP_CONFLICT_READY_LABEL: &str = " · Ready";
 pub const CMP_TITLE_COMPARE: &str = "Side-by-side Diff";
 pub const CMP_HSCROLL_STEP: u16 = 4;
 pub const CMP_HSCROLL_PAGE_STEP: u16 = 16;
@@ -304,6 +348,10 @@ pub const TREE_MODE_FLAT: &str = "Flat";
 pub const TREE_MODE_GROUPED: &str = "Dirs";
 pub const ICON_FILES: &str = "±";
 pub const LABEL_CHANGED_FILES: &str = "Changed Files";
+pub const LABEL_UNSTAGED_CHANGES: &str = "Unstaged changes";
+pub const LABEL_STAGED_CHANGES: &str = "Staged changes";
+pub const FILE_SECTION_PREFIX: &str = "── ";
+pub const FILE_SECTION_SUFFIX: &str = " ──";
 pub const HINT_CLEAN_TREE: &str = "工作区干净，没有改动";
 pub const BADGE_CONFLICT: &str = " conflict ";
 pub const LABEL_DIR_DETAIL_HINT: &str = "Select a file to view its diff.";
@@ -314,8 +362,6 @@ pub const CMD_TREE: &str = "tree";
 pub const CMD_FLAT: &str = "flat";
 pub const CMP_LAYOUT_SIDEBAR_PERCENT: u16 = 24;
 pub const CMP_LAYOUT_DETAIL_PERCENT: u16 = 100 - CMP_LAYOUT_SIDEBAR_PERCENT;
-pub const CMP_LAYOUT_LOG_SIDEBAR_PERCENT: u16 = 34;
-pub const CMP_LAYOUT_LOG_DETAIL_PERCENT: u16 = 100 - CMP_LAYOUT_LOG_SIDEBAR_PERCENT;
 pub const CMP_SIDEBAR_FILES_PERCENT: u16 = 30;
 pub const CMP_SIDEBAR_BRANCHES_PERCENT: u16 = 30;
 
@@ -377,6 +423,13 @@ pub const LOG_EMPTY_LIST_HINT: &str = "没有提交记录";
 pub const LOG_EMPTY_GRAPH_HINT: &str = "没有图形化提交记录";
 pub const MSG_LOG_MODE_LIST: &str = "Log view: List";
 pub const MSG_LOG_MODE_GRAPH: &str = "Log view: Graph";
+pub const MSG_LOG_REMOTE_ON: &str = "Log view: Remote branches";
+pub const MSG_LOG_REMOTE_OFF: &str = "Log view: Local branches";
+pub const LOG_EMPTY_REMOTE_HINT: &str = "没有远程分支提交";
+/// Right-aligned Log panel title hint: current ref side plus the `v` toggle.
+pub const LOG_REF_HINT_LOCAL: &str = " Local · v Remote ";
+pub const LOG_REF_HINT_REMOTE: &str = " Remote · v Local ";
+pub const LOG_LIST_META_GAP: &str = "  ";
 pub const CMD_LOG_TAB: &str = "log";
 pub const CMD_LOG_TAB_ALIAS: &str = "lg";
 pub const ICON_LOG_FILES: &str = "▤";
@@ -384,7 +437,7 @@ pub const LABEL_LOG_FILES: &str = "Commit Files";
 pub const LOG_FILES_EMPTY_HINT: &str = "该提交没有变更文件";
 pub const LABEL_LOG_LOADING: &str = "正在加载提交…";
 pub const LABEL_LOG_DIFF_HINT: &str = "选择左侧变更文件查看对比";
-pub const CMP_LOG_FILES_PERCENT: u16 = 30;
+pub const CMP_LOG_FILES_PERCENT: u16 = 20;
 pub const CMP_LOG_DIFF_PERCENT: u16 = 100 - CMP_LOG_FILES_PERCENT;
 
 // ── IDEA-style commit details header ───────────────────────────────────────
@@ -451,6 +504,12 @@ pub const CMD_LOCAL_BRANCH_REFS: &[&str] = &[
     "--format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(refname)",
     "refs/heads",
 ];
+pub const CMD_LOCAL_BRANCH_MERGED: &[&str] = &[
+    "for-each-ref",
+    "--merged=HEAD",
+    "--format=%(refname:short)",
+    "refs/heads",
+];
 pub const CMD_REMOTE_BRANCH_REFS: &[&str] = &[
     "for-each-ref",
     "--sort=refname",
@@ -469,12 +528,50 @@ pub const TRACK_AHEAD_PREFIX: &str = "ahead ";
 pub const TRACK_BEHIND_PREFIX: &str = "behind ";
 pub const TRACK_GONE_MARKER: &str = "gone";
 pub const REMOTE_HEAD_SUFFIX: &str = "/HEAD";
+pub const CMD_REMOTE_VERBOSE: &[&str] = &["remote", "-v"];
+pub const REMOTE_FETCH_TOKEN: &str = "(fetch)";
+pub const REMOTE_PUSH_TOKEN: &str = "(push)";
+pub const REMOTE_URL_SCHEME_SEP: &str = "://";
+pub const REMOTE_URL_SSH: &str = "ssh://";
+pub const REMOTE_URL_SSH_GIT: &str = "ssh+git://";
+pub const REMOTE_URL_GIT_SSH: &str = "git+ssh://";
+pub const REMOTE_URL_HTTPS: &str = "https://";
+pub const REMOTE_URL_HTTP: &str = "http://";
+pub const REMOTE_URL_GIT: &str = "git://";
+pub const REMOTE_URL_FILE: &str = "file://";
+pub const REMOTE_SCP_USER_SEP: char = '@';
+pub const REMOTE_SCP_HOST_SEP: char = ':';
+pub const REMOTE_SCP_PATH_SEP: char = '/';
+pub const REMOTE_PROTOCOL_SSH: &str = "SSH";
+pub const REMOTE_PROTOCOL_HTTPS: &str = "HTTPS";
+pub const REMOTE_PROTOCOL_HTTP: &str = "HTTP";
+pub const REMOTE_PROTOCOL_GIT: &str = "Git";
+pub const REMOTE_PROTOCOL_LOCAL: &str = "Local";
+pub const REMOTE_PROTOCOL_OTHER: &str = "Other";
+pub const LABEL_BRANCH_NAME: &str = "Branch: ";
+pub const LABEL_BRANCH_CURRENT: &str = "Current: ";
+pub const LABEL_BRANCH_REMOTE: &str = "Remote: ";
+pub const LABEL_BRANCH_URL: &str = "URL: ";
+pub const LABEL_BRANCH_PUSH_URL: &str = "Push URL: ";
+pub const LABEL_BRANCH_PROTOCOL: &str = "Protocol: ";
+pub const HINT_BRANCH_CHECKOUT: &str = "Press [Enter] to checkout this branch.";
 pub const BRANCH_SECTION_LOCAL: &str = "Local";
 pub const BRANCH_SECTION_REMOTE: &str = "Remote";
 pub const BRANCH_SECTION_TAGS: &str = "Tags";
+/// Remote branches whose branch name starts with one of these prefixes are
+/// automated pull-request branches (Dependabot etc.) and stay out of the
+/// Branches list to keep it readable.
+pub const IGNORED_REMOTE_BRANCH_PREFIXES: &[&str] = &["dependabot/"];
 pub const BRANCH_AHEAD_MARK: &str = "↑";
 pub const BRANCH_BEHIND_MARK: &str = "↓";
 pub const BRANCH_GONE_LABEL: &str = "gone";
+pub const BRANCH_ROW_CURRENT_PREFIX: &str = " ● ";
+pub const BRANCH_ROW_IDLE_PREFIX: &str = "   ";
+pub const BRANCH_CURRENT_TAG: &str = " current ";
+pub const BRANCH_CURRENT_GAP: &str = " ";
+/// Marks a local branch that is checked out in another worktree.
+pub const BRANCH_WORKTREE_SUFFIX: &str = " (worktree)";
+pub const TRUNCATION_ELLIPSIS: &str = "…";
 pub const TITLE_FILTER: &str = " Filter ";
 pub const TITLE_RENAME_BRANCH: &str = " Rename Branch ";
 pub const TITLE_NEW_TAG: &str = " New Tag ";
@@ -496,6 +593,7 @@ pub const TAG_CHECKOUT_PREFIX: &str = "tags/";
 pub const CMD_MERGE: &[&str] = &["merge"];
 pub const CMD_REBASE_ONTO: &[&str] = &["rebase"];
 pub const CMD_BRANCH_DELETE: &[&str] = &["branch", "-d"];
+pub const CMD_BRANCH_FORCE_DELETE: &[&str] = &["branch", "-D"];
 pub const CMD_BRANCH_RENAME: &[&str] = &["branch", "-m"];
 pub const CMD_PUSH_DELETE_FLAG: &str = "--delete";
 pub const CMD_TAG: &[&str] = &["tag"];
@@ -531,6 +629,23 @@ pub const MSG_FORCE_PUSH_PROMPT: &str = "Push rejected. Force push with --force-
 pub const MSG_FORCE_PUSH_DONE: &str = "Force pushed (with lease)";
 pub const LABEL_FORCE_PUSH_YES: &str = " y ";
 pub const LABEL_FORCE_PUSH_NO: &str = " n / Esc ";
+
+// ── Authentication prompts (git cannot ask in the TUI) ─────────────────────
+pub const TITLE_GIT_AUTH_FAILED: &str = " ⚠ Git Authentication Failed ";
+pub const AUTH_ERROR_MARKERS: [&str; 6] = [
+    "could not read Username",
+    "could not read Password",
+    "terminal prompts disabled",
+    "Authentication failed",
+    "HTTP Basic: Access denied",
+    "Permission denied (publickey)",
+];
+pub const AUTH_REMOTE_FOR_MARKER: &str = "for '";
+pub const AUTH_REMOTE_END: char = '\'';
+pub const MSG_AUTH_SUBJECT: &str = "Git remote authentication failed";
+pub const MSG_AUTH_HINT: &str = "No saved Git credentials. Sign in once in a terminal (run 'git push'), or switch the remote to SSH, then retry.";
+pub const MSG_AUTH_HINT_WITH_REMOTE: &str = "No saved Git credentials for {remote}. Sign in once in a terminal (run 'git push'), or switch the remote to SSH, then retry.";
+pub const PH_REMOTE: &str = "{remote}";
 
 // ── Log scopes, filtering & commit actions ────────────────────────────────
 pub const CMD_LOG_PRETTY_FORMAT: &str = "--pretty=format:%h\t%an\t%ar\t%s";
@@ -615,8 +730,21 @@ pub const CONFLICT_MARKER_OURS: &str = "<<<<<<<";
 pub const CONFLICT_MARKER_SEP: &str = "=======";
 pub const CONFLICT_MARKER_THEIRS: &str = ">>>>>>>";
 pub const MSG_CONFLICT_EMPTY: &str = "No conflict hunks left in this file";
+pub const MSG_CONFLICT_UNRESOLVED: &str =
+    "{hunks} conflict hunk(s) still unresolved; resolve them before applying the Final Result";
+pub const MSG_CONFLICT_EDIT_UPDATED: &str =
+    "Final Result updated; press Enter in the conflict view to apply";
 pub const MSG_CONFLICT_RESOLVED_HUNK: &str = "Resolved conflict hunk";
+pub const MSG_PART_SEPARATOR: &str = " · ";
 pub const ERR_CONFLICT_WRITE: &str = "Failed to write resolved file: ";
+pub const MSG_CONFLICT_OPEN_MERGE_VIEW: &str =
+    "Conflicts detected — resolve them in the three-pane merge view";
+pub const GIT_CONFLICT_ERROR_MARKERS: &[&str] = &[
+    "CONFLICT (",
+    "Automatic merge failed",
+    "could not apply",
+    "Resolve all conflicts manually",
+];
 
 // ── Multi-repo status & fetch-all ──────────────────────────────────────────
 pub const CMD_REV_LIST_AHEAD: &[&str] = &["rev-list", "--left-right", "--count"];
@@ -647,6 +775,8 @@ pub const AI_BRANCH_BASES: [&str; 5] = [
 // ── Shared git argument helpers for the features above ────────────────────
 pub const ARG_NO_EDIT: &str = "--no-edit";
 pub const ARG_ALL: &str = "--all";
+pub const ARG_EXCLUDE_REMOTES: &str = "--exclude=refs/remotes/*";
+pub const ARG_REMOTES: &str = "--remotes";
 pub const ARG_GRAPH: &str = "--graph";
 pub const ARG_DECORATE: &str = "--decorate";
 pub const ARG_REFLOG_WALK: &str = "-g";
@@ -722,6 +852,14 @@ pub const MODAL_CANCEL_LABEL: &str = " Cancel";
 pub const RESET_MENU_SOFT_KEY: &str = " s ";
 pub const RESET_MENU_MIXED_KEY: &str = " m ";
 pub const RESET_MENU_HARD_KEY: &str = " h ";
+pub const TITLE_NEW_CHOICE: &str = " ⎇ New ";
+pub const NEW_CHOICE_BRANCH_KEY: &str = "b";
+pub const NEW_CHOICE_WORKTREE_KEY: &str = "w";
+pub const LABEL_NEW_CHOICE_BRANCH: &str = "New branch";
+pub const LABEL_NEW_CHOICE_WORKTREE: &str = "New worktree";
+pub const DESC_NEW_CHOICE_BRANCH: &str = "create and switch to a new branch from HEAD";
+pub const DESC_NEW_CHOICE_WORKTREE: &str = "add a worktree at a path with a new branch";
+pub const NEW_CHOICE_HINT: &str = "  b:branch  w:worktree  Esc:cancel";
 pub const BRANCH_FILTER_PREFIX: &str = " filter: ";
 pub const LOG_FILTER_PREFIX: &str = " search: ";
 pub const LOG_SCOPE_PREFIX: &str = " scope: ";
@@ -767,8 +905,8 @@ pub const KEYBINDINGS_FILES_DETAIL: &[(&str, &str)] = &[
     ("←/→ / $ / 0", "Hscroll / End / Home"),
     ("n / N", "Page down / up"),
     ("F7/Shift+F7", "Prev / Next hunk"),
-    ("[ / ]", "Conflict hunk"),
-    ("o / t / b", "Ours / Theirs / Both"),
+    ("[ / ]", "Prev / next conflict hunk"),
+    ("o / t / b", "Take left / right / both"),
     ("e", "Edit file / conflict"),
     ("C", "Resolve conflict menu"),
     ("c / p / P", "Commit / Pull / Push"),
@@ -788,8 +926,8 @@ pub const KEYBINDINGS_FILES_MESSAGE: &[(&str, &str)] = &[
 pub const KEYBINDINGS_BRANCHES: &[(&str, &str)] = &[
     ("j/k gg/G", "Move"),
     ("Space / Enter", "Checkout"),
-    ("o", "New branch"),
-    ("M", "Merge into current"),
+    ("n", "New branch / worktree"),
+    ("m", "Merge into current"),
     ("i", "Rebase onto branch"),
     ("d", "Delete branch / tag"),
     ("F2", "Rename branch"),
@@ -801,7 +939,8 @@ pub const KEYBINDINGS_BRANCHES: &[(&str, &str)] = &[
 ];
 pub const KEYBINDINGS_LOG: &[(&str, &str)] = &[
     ("j/k gg/G", "Move"),
-    ("v", "List / Graph"),
+    ("v", "Local / Remote branches"),
+    ("m", "List / Graph"),
     ("/", "Filter commits"),
     ("a / b", "User / Branch scope"),
     ("H", "Reflog timeline"),

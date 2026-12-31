@@ -1,6 +1,6 @@
 use ratatui::{Terminal, backend::TestBackend};
 
-use super::super::{TodoItem, TodoModal, TodoModule, TodoStatus, TodoStore};
+use super::super::{SidebarEntry, TodoItem, TodoModal, TodoModule, TodoStatus, TodoStore};
 use super::board::{item_line, render_todo};
 use super::helpers::truncate_chars;
 use crate::click::{self, Click};
@@ -105,6 +105,8 @@ fn test_sidebar_renders_repo_group_below_archive() {
             last_collection: None,
             saved_filters: Vec::new(),
             collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
         },
         None,
     );
@@ -141,6 +143,107 @@ fn test_sidebar_renders_repo_group_below_archive() {
         .draw(|frame| render_todo(&mut module, frame, frame.area()))
         .unwrap();
     assert_eq!(module.sidebar_state.selected(), Some(7));
+    click::clear();
+}
+
+#[test]
+fn test_sidebar_renders_repo_sub_collection_indented_under_repo() {
+    let mut store = TodoStore {
+        version: STORE_VERSION,
+        next_id: 1,
+        items: vec![],
+        collections: vec![],
+        repo_collections: vec!["alpha".to_string(), "beta".to_string()],
+        last_collection: None,
+        saved_filters: Vec::new(),
+        collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
+    };
+    store
+        .repo_sub_collections
+        .insert("alpha".to_string(), vec!["web".to_string()]);
+    let mut module = TodoModule::with_store(store, None);
+    click::clear();
+    let mut terminal = Terminal::new(TestBackend::new(TEST_WIDTH, TEST_HEIGHT)).unwrap();
+    terminal
+        .draw(|frame| render_todo(&mut module, frame, frame.area()))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let width = buffer.area.width as usize;
+    let text: String = buffer
+        .content()
+        .chunks(width)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("alpha"), "missing repo:\n{text}");
+    assert!(text.contains("web"), "missing sub-collection:\n{text}");
+    // A single "Git 仓库" group header even though beta follows a sub-collection.
+    assert_eq!(text.matches("Git").count(), 1, "duplicate header:\n{text}");
+
+    // Rows: All(0), Archive(1), separator(2), header(3), alpha(4), web(5), beta(6).
+    let sub_index = module
+        .sidebar_entries()
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                SidebarEntry::RepoSubCollection { repo, name } if repo == "alpha" && name == "web"
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        click::hit(5, 6),
+        Some(Click::Module(SIDEBAR, sub_index as u16, 0))
+    );
+    module.sidebar_selected = sub_index;
+    terminal
+        .draw(|frame| render_todo(&mut module, frame, frame.area()))
+        .unwrap();
+    assert_eq!(module.sidebar_state.selected(), Some(5));
+    click::clear();
+}
+
+#[test]
+fn test_sidebar_disclosure_arrow_reflects_repo_collapse_state() {
+    let mut store = TodoStore {
+        version: STORE_VERSION,
+        next_id: 1,
+        items: vec![],
+        collections: vec![],
+        repo_collections: vec!["alpha".to_string(), "beta".to_string()],
+        last_collection: None,
+        saved_filters: Vec::new(),
+        collection_styles: Default::default(),
+        repo_sub_collections: Default::default(),
+        last_auto_archive: None,
+    };
+    store
+        .repo_sub_collections
+        .insert("alpha".to_string(), vec!["web".to_string()]);
+    let mut module = TodoModule::with_store(store, None);
+    click::clear();
+    let expanded = render_text(&mut module);
+    assert!(expanded.contains(SIDEBAR_REPO_EXPANDED_ICON));
+    assert!(expanded.contains("web"));
+
+    module.toggle_repo_collapse("alpha");
+    click::clear();
+    let collapsed = render_text(&mut module);
+    assert!(collapsed.contains(SIDEBAR_REPO_COLLAPSED_ICON));
+    assert!(!collapsed.contains(SIDEBAR_REPO_EXPANDED_ICON));
+    assert!(!collapsed.contains("web"));
+    // Rows: All, Archive, separator, header, alpha, beta.
+    let beta_index = module
+        .sidebar_entries()
+        .iter()
+        .position(|e| matches!(e, SidebarEntry::RepoCollection(name) if name == "beta"))
+        .unwrap();
+    assert_eq!(
+        click::hit(5, 6),
+        Some(Click::Module(SIDEBAR, beta_index as u16, 0))
+    );
     click::clear();
 }
 
@@ -210,6 +313,8 @@ fn test_new_modals_render_without_panicking() {
             last_collection: None,
             saved_filters: Vec::new(),
             collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
         },
         None,
     );
@@ -308,6 +413,8 @@ fn test_board_renders_subtask_lines_like_parent_status() {
             last_collection: None,
             saved_filters: Vec::new(),
             collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
         },
         None,
     );
@@ -343,6 +450,8 @@ fn test_archive_view_renders_subtask_lines() {
             last_collection: None,
             saved_filters: Vec::new(),
             collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
         },
         None,
     );
@@ -375,6 +484,8 @@ fn test_subtasks_modal_shows_own_row_first() {
             last_collection: None,
             saved_filters: Vec::new(),
             collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
         },
         None,
     );
@@ -407,6 +518,8 @@ fn test_board_selected_subtask_renders_focus_marker() {
             last_collection: None,
             saved_filters: Vec::new(),
             collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
         },
         None,
     );
@@ -445,6 +558,8 @@ fn test_board_click_aligns_with_scrolled_viewport() {
             last_collection: None,
             saved_filters: Vec::new(),
             collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
         },
         None,
     );
@@ -500,6 +615,8 @@ fn test_board_click_subtask_row_selects_that_subtask() {
             last_collection: None,
             saved_filters: Vec::new(),
             collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
         },
         None,
     );
@@ -519,4 +636,171 @@ fn test_board_click_subtask_row_selects_that_subtask() {
     module.handle_click_event(kind, a, b, false, &tx);
     assert_eq!(module.board_selected, 0);
     assert_eq!(module.selected_subtask, Some(1));
+}
+
+#[test]
+fn test_sidebar_collection_drag_reorders_rows() {
+    use crate::modules::Module;
+    use crate::modules::todo::TodoFocus;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let mut module = TodoModule::with_store(
+        TodoStore {
+            version: STORE_VERSION,
+            next_id: 1,
+            items: vec![],
+            collections: vec!["Work".to_string(), "Life".to_string(), "Study".to_string()],
+            repo_collections: Vec::new(),
+            last_collection: None,
+            saved_filters: Vec::new(),
+            collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
+        },
+        None,
+    );
+    module.focus = TodoFocus::List;
+    click::clear();
+    let lines = render_lines(&mut module);
+    let work_y = lines
+        .iter()
+        .position(|line| line.contains("Work"))
+        .expect("Work row missing") as u16;
+    let study_y = lines
+        .iter()
+        .position(|line| line.contains("Study"))
+        .expect("Study row missing") as u16;
+    assert_ne!(work_y, study_y);
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mouse = |kind, row| MouseEvent {
+        kind,
+        column: 5,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    module.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), work_y), &tx);
+    assert!(module.collection_drag.is_some(), "press must arm drag");
+    module.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), study_y), &tx);
+    let drag = module.collection_drag.as_ref().expect("drag state");
+    assert_eq!(drag.entry, SidebarEntry::Collection("Work".to_string()));
+    // Hovering the target renders the drop marker on that row.
+    let dragged = render_text(&mut module);
+    assert!(
+        dragged.contains(SIDEBAR_DROP_MARKER),
+        "drop marker missing:\n{dragged}"
+    );
+    module.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), study_y), &tx);
+    assert!(module.collection_drag.is_none());
+    assert_eq!(module.store.collections, vec!["Life", "Study", "Work"]);
+    assert_eq!(
+        module.current_entry(),
+        SidebarEntry::Collection("Work".to_string())
+    );
+    assert_eq!(module.focus, TodoFocus::Sidebar);
+
+    // Pressing a non-collection row (All) never starts a collection drag.
+    let all_y = render_lines(&mut module)
+        .iter()
+        .position(|line| line.contains("All"))
+        .expect("All row missing") as u16;
+    module.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), all_y), &tx);
+    assert!(module.collection_drag.is_none());
+    click::clear();
+}
+
+#[test]
+fn test_board_drag_maps_rows_with_offset_area() {
+    use crate::modules::Module;
+    use crate::modules::todo::TodoFocus;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let mut first = test_item(TodoStatus::Todo, None);
+    first.id = 1;
+    first.title = "first".to_string();
+    let mut second = test_item(TodoStatus::Todo, None);
+    second.id = 2;
+    second.title = "second".to_string();
+    let mut third = test_item(TodoStatus::InProgress, None);
+    third.id = 3;
+    third.title = "other".to_string();
+    let mut module = TodoModule::with_store(
+        TodoStore {
+            version: STORE_VERSION,
+            next_id: 4,
+            items: vec![first, second, third],
+            collections: Vec::new(),
+            repo_collections: Vec::new(),
+            last_collection: None,
+            saved_filters: Vec::new(),
+            collection_styles: Default::default(),
+            repo_sub_collections: Default::default(),
+            last_auto_archive: None,
+        },
+        None,
+    );
+    module.focus = TodoFocus::List;
+    module.board_column = crate::modules::todo::TodoColumn::Todo;
+
+    // The App renders Todo below the bufferline, so the module area starts at y = 1.
+    const AREA_Y: u16 = 1;
+    let area = ratatui::layout::Rect::new(0, AREA_Y, TEST_WIDTH, TEST_HEIGHT - AREA_Y);
+    click::clear();
+    let mut terminal = Terminal::new(TestBackend::new(TEST_WIDTH, TEST_HEIGHT)).unwrap();
+    terminal
+        .draw(|frame| render_todo(&mut module, frame, area))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let width = buffer.area.width as usize;
+    let lines: Vec<String> = buffer
+        .content()
+        .chunks(width)
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect();
+    let y = lines
+        .iter()
+        .position(|line| line.contains("first"))
+        .expect("first row missing") as u16;
+    assert!(y > AREA_Y, "expected a chrome row above the board");
+    // Click hit areas (absolute) and drag hit-testing (module-relative) must agree.
+    assert_eq!(click::hit(30, y), Some(Click::Module(BOARD_ITEM, 0, 0)));
+    assert_eq!(
+        module.board_hit(30, y),
+        Some((crate::modules::todo::TodoColumn::Todo, 0))
+    );
+    let y2 = lines
+        .iter()
+        .position(|line| line.contains("second"))
+        .expect("second row missing") as u16;
+    assert_eq!(click::hit(30, y2), Some(Click::Module(BOARD_ITEM, 0, 1)));
+    assert_eq!(
+        module.board_hit(30, y2),
+        Some((crate::modules::todo::TodoColumn::Todo, 1))
+    );
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mouse = |kind, column| MouseEvent {
+        kind,
+        column,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    };
+    module.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 30), &tx);
+    assert!(module.drag.is_some(), "press on first todo must arm drag");
+    module.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 60), &tx);
+    let drag = module.drag.expect("drag state");
+    assert_eq!(
+        drag.target_col,
+        crate::modules::todo::TodoColumn::InProgress
+    );
+    assert_eq!(drag.target_row, 0);
+    module.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 60), &tx);
+    let moved = module
+        .store
+        .items
+        .iter()
+        .find(|item| item.id == 1)
+        .expect("dragged item");
+    assert_eq!(moved.status, TodoStatus::InProgress);
+    assert!(moved.completed_at.is_none());
 }
