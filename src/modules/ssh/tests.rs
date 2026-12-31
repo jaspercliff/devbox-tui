@@ -711,7 +711,8 @@ fn render_narrow_sidebar_with_collections_and_output() {
         .join("\n");
     assert!(text.contains("Collections"));
     assert!(text.contains("Prod"));
-    assert!(text.contains("Hosts"));
+    assert!(text.contains("Host"));
+    assert!(text.contains(LABEL_SOURCE_SSH_CONFIG));
     assert!(text.contains(PANEL_OUTPUT_TITLE.trim()));
     assert!(text.contains(BTN_CONNECT));
     assert!(text.contains(BTN_NEW_COLLECTION));
@@ -1425,4 +1426,108 @@ fn collection_parent_and_note_dialogs_respond_to_keys_and_clicks() {
         module.dialog,
         SshDialog::CollectionName { ref parent, .. } if parent.as_deref() == Some("Prod")
     ));
+}
+
+#[test]
+fn mouse_collection_row_click_aligns_with_rendered_text() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut module = SshModule::new();
+    module.hosts = vec![host("dev")];
+    let (tx, _rx) = mpsc::unbounded_channel();
+    module.create_collection("Alpha", None, &tx);
+    module.create_collection("Beta", None, &tx);
+    module.select_collection(0);
+    let (width, height) = (120, 40);
+
+    crate::click::clear();
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| super::ui::render_ssh(&mut module, frame, frame.area()))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let beta_y = (0..height)
+        .find(|&y| {
+            let line: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            line.contains("Beta")
+        })
+        .expect("Beta row rendered");
+    let beta_x = (0..width)
+        .find(|&x| {
+            matches!(
+                crate::click::hit(x, beta_y),
+                Some(crate::click::Click::Module(kind, _, _)) if kind == click_kind::COLLECTION_ROW
+            )
+        })
+        .expect("Beta row clickable");
+    click_at(&mut module, beta_x, beta_y, false, &tx);
+    assert_eq!(module.active_collection.as_deref(), Some("Beta"));
+
+    module.handle_key(key(KeyCode::Char('n')), &tx);
+    assert!(matches!(
+        module.dialog,
+        SshDialog::CollectionName { ref parent, .. } if parent.as_deref() == Some("Beta")
+    ));
+    module.handle_key(key(KeyCode::Esc), &tx);
+
+    module.select_collection(0);
+    module.hosts_state.select(Some(0));
+    module.handle_key(key(KeyCode::Char('b')), &tx);
+    assert!(matches!(
+        module.dialog,
+        SshDialog::HostNote { ref alias, .. } if alias == "dev"
+    ));
+}
+
+#[test]
+fn merged_panel_splits_ssh_config_and_manual_hosts() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut module = SshModule::new();
+    let mut manual = host("manual");
+    manual.source = SshHostSource::UserConfig;
+    module.hosts = vec![host("arch"), host("txy"), manual];
+    module.hosts_state.select(Some(2));
+    let (width, height) = (120, 40);
+
+    crate::click::clear();
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| super::ui::render_ssh(&mut module, frame, frame.area()))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let lines: Vec<String> = (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect();
+    let text = lines.join("\n");
+    let ssh_pos = text
+        .find(LABEL_SOURCE_SSH_CONFIG)
+        .expect("ssh config section");
+    let manual_pos = text.find(LABEL_SOURCE_MANUAL).expect("manual section");
+    let arch_pos = text.find("arch").expect("arch row");
+    let manual_row_pos = text.find("manual").expect("manual host row");
+    assert!(ssh_pos < arch_pos && arch_pos < manual_pos && manual_pos < manual_row_pos);
+    assert!(text.contains(SECTION_LINE_CHAR));
+
+    let manual_y = lines
+        .iter()
+        .position(|line| line.contains("manual"))
+        .expect("manual host rendered") as u16;
+    let manual_x = (0..width)
+        .find(|&x| {
+            matches!(
+                crate::click::hit(x, manual_y),
+                Some(crate::click::Click::Module(kind, a, _))
+                    if kind == click_kind::HOST_ROW && a == 2
+            )
+        })
+        .expect("manual host clickable");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    click_at(&mut module, manual_x, manual_y, false, &tx);
+    assert_eq!(module.hosts_state.selected(), Some(2));
+    assert_eq!(module.focus, SshFocus::Hosts);
 }

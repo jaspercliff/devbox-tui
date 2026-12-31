@@ -974,7 +974,7 @@ impl SshModule {
 
     pub(crate) fn open_collection_name_dialog(&mut self, mode: CollectionNameMode) {
         let parent = if mode == CollectionNameMode::Create {
-            self.active_collection.clone()
+            self.selected_collection_row_name()
         } else {
             None
         };
@@ -998,6 +998,15 @@ impl SshModule {
         } else {
             notify(tx, MSG_NO_HOST_SELECTED.to_string(), true);
         }
+    }
+
+    /// Name of the collection row currently highlighted in the tree (`None` for `All`).
+    fn selected_collection_row_name(&self) -> Option<String> {
+        let index = self.collections_state.selected().unwrap_or(0);
+        self.collection_rows()
+            .get(index)
+            .filter(|row| row.name != LABEL_ALL_COLLECTION)
+            .map(|row| row.name.clone())
     }
 
     pub(crate) fn collection_pick_rows(&self) -> Vec<CollectionRow> {

@@ -5,14 +5,15 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Table, TableState},
 };
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use vt100::Cell as VtCell;
 
 use crate::{click, click::Click, theme};
 
 use super::constants::*;
 use super::state::{
-    CollectionNameMode, SshDialog, SshFocus, SshModule, TransferDirection, TransferSide, click_kind,
+    CollectionNameMode, SshDialog, SshFocus, SshHostSource, SshModule, TransferDirection,
+    TransferSide, click_kind,
 };
 use super::transfer::format_bytes;
 
@@ -92,7 +93,6 @@ pub fn render_ssh(module: &mut SshModule, frame: &mut Frame, area: Rect) {
     let left = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Percentage(SIDEBAR_COLLECTIONS_HEIGHT_PERCENT),
             Constraint::Min(0),
             Constraint::Percentage(SIDEBAR_FORWARDS_HEIGHT_PERCENT),
         ])
@@ -102,9 +102,8 @@ pub fn render_ssh(module: &mut SshModule, frame: &mut Frame, area: Rect) {
         .constraints([Constraint::Min(0), Constraint::Length(TERMINAL_HINT_HEIGHT)])
         .split(columns[1]);
 
-    render_collections(module, frame, left[0]);
-    render_hosts(module, frame, left[1]);
-    render_forwards(module, frame, left[2]);
+    render_main_panel(module, frame, left[0]);
+    render_forwards(module, frame, left[1]);
     if module.session.is_some() {
         render_terminal(module, frame, right[0]);
     } else {
@@ -133,17 +132,91 @@ fn panel_title_style(active: bool) -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-fn render_collections(module: &mut SshModule, frame: &mut Frame, area: Rect) {
-    click::add(area, Click::Module(click_kind::COLLECTIONS, 0, 0));
-    let active = module.focus == SshFocus::Collections;
-    let block = theme::panel_block(active).title(Span::styled(
-        PANEL_COLLECTIONS_TITLE,
-        panel_title_style(active),
-    ));
-    let inner = block.inner(area);
+enum HostDisplayRow {
+    Section(SshHostSource),
+    Host {
+        index: usize,
+        alias: String,
+        target: String,
+        note: String,
+    },
+}
 
+fn render_main_panel(module: &mut SshModule, frame: &mut Frame, area: Rect) {
+    click::add(area, Click::Module(click_kind::COLLECTIONS, 0, 0));
+    let active = matches!(module.focus, SshFocus::Collections | SshFocus::Hosts);
+    let title = match &module.active_collection {
+        Some(name) => format!("{PANEL_COLLECTIONS_TITLE}{LABEL_MID_DOT}{name} "),
+        None => PANEL_COLLECTIONS_TITLE.to_string(),
+    };
+    let title = if module.filter.is_empty() {
+        title
+    } else {
+        format!("{title}{PANEL_FILTER_TITLE}{} ", module.filter)
+    };
+    let block = theme::panel_block(active).title(Span::styled(title, panel_title_style(active)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+
+    let collection_count = module.collection_rows().len();
+    let desired_collections = (collection_count as u16).saturating_add(TABLE_HEADER_ROWS);
+    let half = (inner.height / 2).max(TABLE_HEADER_ROWS + TABLE_SECTION_SEPARATOR_HEIGHT);
+    let max_collections = half
+        .min(
+            inner
+                .height
+                .saturating_sub(TABLE_SECTION_SEPARATOR_HEIGHT)
+                .max(TABLE_HEADER_ROWS),
+        )
+        .min(inner.height);
+    let collections_height = desired_collections.min(max_collections);
+    let separator_height = if inner.height > collections_height {
+        TABLE_SECTION_SEPARATOR_HEIGHT.min(inner.height - collections_height)
+    } else {
+        0
+    };
+    let hosts_height = inner
+        .height
+        .saturating_sub(collections_height)
+        .saturating_sub(separator_height);
+    let collections_area = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: collections_height,
+    };
+    let separator_area = Rect {
+        x: inner.x,
+        y: inner.y + collections_height,
+        width: inner.width,
+        height: separator_height,
+    };
+    let hosts_area = Rect {
+        x: inner.x,
+        y: inner.y + collections_height + separator_height,
+        width: inner.width,
+        height: hosts_height,
+    };
+
+    render_collections_table(module, frame, collections_area);
+    if separator_area.height > 0 {
+        let line = SECTION_LINE_CHAR.repeat(separator_area.width as usize);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().fg(theme::fg_muted())),
+            separator_area,
+        );
+    }
+    if hosts_area.height > 0 {
+        render_hosts_table(module, frame, hosts_area);
+    }
+}
+
+fn render_collections_table(module: &mut SshModule, frame: &mut Frame, area: Rect) {
+    click::add(area, Click::Module(click_kind::COLLECTIONS, 0, 0));
     let rows_data = module.collection_rows();
-    let row_count = rows_data.len();
     let rows: Vec<Row> = rows_data
         .iter()
         .map(|row| {
@@ -169,67 +242,122 @@ fn render_collections(module: &mut SshModule, frame: &mut Frame, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
     )
-    .row_highlight_style(theme::highlight_row_style())
-    .block(block);
+    .row_highlight_style(theme::highlight_row_style());
     frame.render_stateful_widget(table, area, &mut module.collections_state);
 
-    for (idx, row_area) in split_rows(inner, row_count).iter().enumerate() {
+    let offset = module.collections_state.offset();
+    for (index, row_area) in visible_row_areas(area, rows_data.len(), offset, TABLE_HEADER_ROWS) {
         click::add(
-            *row_area,
-            Click::Module(click_kind::COLLECTION_ROW, idx as u16, 0),
+            row_area,
+            Click::Module(click_kind::COLLECTION_ROW, index as u16, 0),
         );
     }
 }
 
-fn render_hosts(module: &mut SshModule, frame: &mut Frame, area: Rect) {
-    click::add(area, Click::Module(click_kind::HOSTS, 0, 0));
-    let active = module.focus == SshFocus::Hosts;
-    let title = if let Some(name) = &module.active_collection {
-        format!("{PANEL_HOSTS_TITLE}{LABEL_MID_DOT}{name} ")
-    } else {
-        PANEL_HOSTS_TITLE.to_string()
-    };
-    let title = if module.filter.is_empty() {
-        title
-    } else {
-        format!("{title}{PANEL_FILTER_TITLE}{} ", module.filter)
-    };
-    let block = theme::panel_block(active).title(Span::styled(title, panel_title_style(active)));
-    let inner = block.inner(area);
+fn source_section_label(source: SshHostSource) -> &'static str {
+    match source {
+        SshHostSource::SshConfig => LABEL_SOURCE_SSH_CONFIG,
+        SshHostSource::UserConfig => LABEL_SOURCE_MANUAL,
+    }
+}
 
+fn host_display_rows(module: &SshModule) -> (Vec<HostDisplayRow>, usize) {
     let hosts = module.filtered_hosts();
     let host_count = hosts.len();
-    let rows: Vec<Row> = hosts
-        .iter()
-        .map(|host| {
-            let note = module
+    let mut rows = Vec::with_capacity(host_count + 2);
+    let mut last_source = None;
+    for (index, host) in hosts.iter().enumerate() {
+        if last_source != Some(host.source) {
+            rows.push(HostDisplayRow::Section(host.source));
+            last_source = Some(host.source);
+        }
+        rows.push(HostDisplayRow::Host {
+            index,
+            alias: host.alias.clone(),
+            target: host.display_target(),
+            note: module
                 .host_notes
                 .get(&host.alias)
                 .cloned()
-                .unwrap_or_default();
-            Row::new(vec![host.alias.clone(), host.display_target(), note])
-        })
-        .collect();
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Percentage(HOST_COLUMN_PERCENT),
-            Constraint::Percentage(TARGET_COLUMN_PERCENT),
-            Constraint::Min(0),
-        ],
+                .unwrap_or_default(),
+        });
+    }
+    (rows, host_count)
+}
+
+fn pad_to_width(text: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + char_width > width {
+            break;
+        }
+        out.push(ch);
+        used += char_width;
+    }
+    out.push_str(&" ".repeat(width.saturating_sub(used)));
+    out
+}
+
+fn format_host_columns(host: &str, target: &str, note: &str, width: u16) -> String {
+    let total = width as usize;
+    let host_width = total * HOST_COLUMN_PERCENT as usize / PERCENT_MAX as usize;
+    let target_width = total * TARGET_COLUMN_PERCENT as usize / PERCENT_MAX as usize;
+    let note_width = total.saturating_sub(host_width + target_width);
+    format!(
+        "{}{}{}",
+        pad_to_width(host, host_width),
+        pad_to_width(target, target_width),
+        pad_to_width(note, note_width)
     )
-    .header(
-        Row::new(HEADER_HOSTS_COMPACT).style(
+}
+
+fn format_section_line(source: SshHostSource, width: u16) -> String {
+    let total = width as usize;
+    let label = format!(" {} ", source_section_label(source));
+    let label_width = UnicodeWidthStr::width(label.as_str());
+    if label_width + 1 >= total {
+        return pad_to_width(&label, total);
+    }
+    let remaining = total - 1 - label_width;
+    format!(
+        "{SECTION_LINE_CHAR}{label}{}",
+        SECTION_LINE_CHAR.repeat(remaining)
+    )
+}
+
+fn render_hosts_table(module: &mut SshModule, frame: &mut Frame, area: Rect) {
+    click::add(area, Click::Module(click_kind::HOSTS, 0, 0));
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let header_text = format_host_columns(
+        HEADER_HOSTS_COMPACT[0],
+        HEADER_HOSTS_COMPACT[1],
+        HEADER_HOSTS_COMPACT[2],
+        area.width,
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            header_text,
             Style::default()
                 .fg(theme::fg_muted())
                 .add_modifier(Modifier::BOLD),
-        ),
-    )
-    .row_highlight_style(theme::highlight_row_style())
-    .block(block);
-
-    frame.render_stateful_widget(table, area, &mut module.hosts_state);
-
+        )),
+        Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: TABLE_HEADER_ROWS.min(area.height),
+        },
+    );
+    let body_height = area.height.saturating_sub(TABLE_HEADER_ROWS);
+    if body_height == 0 {
+        return;
+    }
+    let body_top = area.y + TABLE_HEADER_ROWS;
+    let (display_rows, host_count) = host_display_rows(module);
     if host_count == 0 {
         let empty = if module.active_collection.is_some() {
             LABEL_HOSTS_EMPTY_FILTERED
@@ -238,14 +366,73 @@ fn render_hosts(module: &mut SshModule, frame: &mut Frame, area: Rect) {
         };
         frame.render_widget(
             Paragraph::new(empty).style(Style::default().fg(theme::fg_muted())),
-            inner,
+            Rect {
+                x: area.x,
+                y: body_top,
+                width: area.width,
+                height: body_height,
+            },
         );
-    } else {
-        for (idx, row_area) in split_rows(inner, host_count).iter().enumerate() {
-            click::add(
-                *row_area,
-                Click::Module(click_kind::HOST_ROW, idx as u16, 0),
-            );
+        return;
+    }
+
+    let selected = module.hosts_state.selected();
+    let selected_display = selected.and_then(|host_index| {
+        display_rows.iter().position(
+            |row| matches!(row, HostDisplayRow::Host { index, .. } if *index == host_index),
+        )
+    });
+    let visible = body_height as usize;
+    let mut offset = module.hosts_state.offset();
+    if let Some(display_index) = selected_display {
+        if display_index < offset {
+            offset = display_index;
+        } else if display_index >= offset + visible {
+            offset = display_index + 1 - visible;
+        }
+    }
+    offset = offset.min(display_rows.len().saturating_sub(visible));
+    *module.hosts_state.offset_mut() = offset;
+
+    let end = (offset + visible).min(display_rows.len());
+    for (row_in_view, display_index) in (offset..end).enumerate() {
+        let row_area = Rect {
+            x: area.x,
+            y: body_top + row_in_view as u16,
+            width: area.width,
+            height: 1,
+        };
+        match &display_rows[display_index] {
+            HostDisplayRow::Section(source) => {
+                let line = format_section_line(*source, area.width);
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        line,
+                        Style::default()
+                            .fg(theme::fg_muted())
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    row_area,
+                );
+            }
+            HostDisplayRow::Host {
+                index,
+                alias,
+                target,
+                note,
+            } => {
+                let text = format_host_columns(alias, target, note, area.width);
+                let style = if selected == Some(*index) {
+                    theme::highlight_row_style()
+                } else {
+                    Style::default().fg(theme::fg())
+                };
+                frame.render_widget(Paragraph::new(Span::styled(text, style)), row_area);
+                click::add(
+                    row_area,
+                    Click::Module(click_kind::HOST_ROW, *index as u16, 0),
+                );
+            }
         }
     }
 }
@@ -292,10 +479,13 @@ fn render_forwards(module: &mut SshModule, frame: &mut Frame, area: Rect) {
             .block(Block::default());
         frame.render_widget(empty, inner);
     } else {
-        for (idx, row_area) in split_rows(inner, module.forwards.len()).iter().enumerate() {
+        let offset = module.forwards_state.offset();
+        for (index, row_area) in
+            visible_row_areas(inner, module.forwards.len(), offset, TABLE_HEADER_ROWS)
+        {
             click::add(
-                *row_area,
-                Click::Module(click_kind::FORWARD_ROW, idx as u16, 0),
+                row_area,
+                Click::Module(click_kind::FORWARD_ROW, index as u16, 0),
             );
         }
     }
@@ -834,10 +1024,10 @@ fn render_collection_pick_dialog(module: &SshModule, frame: &mut Frame, area: Re
     let table =
         Table::new(rows, [Constraint::Min(1)]).row_highlight_style(theme::highlight_row_style());
     frame.render_stateful_widget(table, chunks[1], &mut state);
-    for (idx, row_area) in split_rows(chunks[1], row_count).iter().enumerate() {
+    for (index, row_area) in visible_row_areas(chunks[1], row_count, state.offset(), 0) {
         click::add(
-            *row_area,
-            Click::Module(click_kind::COLLECTION_PICK_ROW, idx as u16, 0),
+            row_area,
+            Click::Module(click_kind::COLLECTION_PICK_ROW, index as u16, 0),
         );
     }
     render_buttons(
@@ -1040,10 +1230,10 @@ fn render_transfer_pane(
         Style::default()
     });
     frame.render_stateful_widget(table, header[1], &mut state);
-    for (idx, row_area) in split_rows(header[1], entries.len()).iter().enumerate() {
+    for (index, row_area) in visible_row_areas(header[1], entries.len(), state.offset(), 0) {
         click::add(
-            *row_area,
-            Click::Module(click_kind::TRANSFER_ROW, idx as u16, side_id),
+            row_area,
+            Click::Module(click_kind::TRANSFER_ROW, index as u16, side_id),
         );
         let mark_area = Rect {
             x: row_area.x,
@@ -1053,7 +1243,7 @@ fn render_transfer_pane(
         };
         click::add(
             mark_area,
-            Click::Module(click_kind::TRANSFER_MARK, idx as u16, side_id),
+            Click::Module(click_kind::TRANSFER_MARK, index as u16, side_id),
         );
     }
 }
@@ -1182,17 +1372,35 @@ fn render_transfer_hint(ts: &super::state::TransferState, frame: &mut Frame, are
 }
 
 /// Split a table body into one `Rect` per visible row for mouse hit testing.
-fn split_rows(area: Rect, count: usize) -> Vec<Rect> {
-    if area.height == 0 || count == 0 {
+/// Hit areas for the visible body rows of a table.
+///
+/// `area` must be the table's inner area (already excluding its block borders).
+/// `header_rows` accounts for header lines rendered above the body, and `offset`
+/// is the first visible body row (as tracked by `TableState::offset`).
+fn visible_row_areas(
+    area: Rect,
+    total: usize,
+    offset: usize,
+    header_rows: u16,
+) -> Vec<(usize, Rect)> {
+    let height = area.height.saturating_sub(header_rows) as usize;
+    if height == 0 || total == 0 {
         return Vec::new();
     }
-    let visible = count.min(area.height as usize);
-    (0..visible)
-        .map(|idx| Rect {
-            x: area.x,
-            y: area.y + idx as u16,
-            width: area.width,
-            height: 1,
+    let start = offset.min(total);
+    let end = (start + height).min(total);
+    (start..end)
+        .enumerate()
+        .map(|(visible_idx, row_idx)| {
+            (
+                row_idx,
+                Rect {
+                    x: area.x,
+                    y: area.y + header_rows + visible_idx as u16,
+                    width: area.width,
+                    height: 1,
+                },
+            )
         })
         .collect()
 }

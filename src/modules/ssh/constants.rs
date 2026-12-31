@@ -66,7 +66,6 @@ pub const MSG_OUTPUT_TRUNCATED: &str = "... (output truncated)";
 pub const MSG_COMMAND_RUNNING: &str = "Running remote command...";
 pub const MSG_COPY_FAILED_PREFIX: &str = "Failed to copy ssh command: ";
 
-pub const PANEL_HOSTS_TITLE: &str = " Hosts ";
 pub const PANEL_FORWARDS_TITLE: &str = " Port forwards ";
 pub const PANEL_OUTPUT_TITLE: &str = " Output ";
 pub const PANEL_COMMAND_TITLE: &str = " Remote command ";
@@ -88,14 +87,17 @@ pub const DIALOG_FIELD_COUNT: u8 = 3;
 
 pub const SOURCE_SSH_CONFIG: &str = "ssh/config";
 pub const SOURCE_USER_CONFIG: &str = "config.json";
+pub const LABEL_SOURCE_SSH_CONFIG: &str = "SSH config";
+pub const LABEL_SOURCE_MANUAL: &str = "Manual";
+pub const SECTION_LINE_CHAR: &str = "─";
 
 pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Enter", "Connect (terminal)"),
     ("Ctrl+] q", "Disconnect terminal"),
     ("Ctrl+] ?", "Help"),
-    ("N", "New collection (Tab: parent)"),
+    ("n", "New collection (Tab: parent)"),
     ("a / d", "Move / remove host in collection"),
-    ("n", "Edit host note"),
+    ("b", "Edit host note"),
     ("c", "Run remote command"),
     ("t", "File transfer (dual pane)"),
     ("f", "Add local port forward"),
@@ -177,6 +179,7 @@ pub const BUTTON_GAP: u16 = 1;
 pub const ACTION_BAR_ROWS: u16 = 2;
 pub const ACTION_ROW_HEIGHT: u16 = 1;
 pub const DIALOG_BUTTON_ROW_HEIGHT: u16 = 1;
+pub const TABLE_HEADER_ROWS: u16 = 1;
 
 pub const HOSTS_PANE_PERCENT: u16 = 50;
 pub const DIALOG_WIDTH_PERCENT: u16 = 62;
@@ -357,8 +360,8 @@ pub const MSG_TERMINAL_DISCONNECTED: &str = "SSH terminal disconnected";
 // ---------------------------------------------------------------------------
 
 pub const SIDEBAR_WIDTH_PERCENT: u16 = 26;
-pub const SIDEBAR_COLLECTIONS_HEIGHT_PERCENT: u16 = 26;
 pub const SIDEBAR_FORWARDS_HEIGHT_PERCENT: u16 = 24;
+pub const TABLE_SECTION_SEPARATOR_HEIGHT: u16 = 1;
 
 pub const PANEL_COLLECTIONS_TITLE: &str = " Collections ";
 pub const LABEL_ALL_COLLECTION: &str = "All";
@@ -408,15 +411,15 @@ pub const MSG_COLLECTION_DUPLICATE: &str = "Collection already exists";
 pub const MSG_COLLECTION_NOT_FOUND: &str = "Collection not found";
 pub const MSG_COLLECTION_ALL_PROTECTED: &str = "All is built-in and cannot be renamed or deleted";
 pub const MSG_COLLECTION_LIMIT: &str = "Maximum number of collections reached";
-pub const MSG_COLLECTION_NONE: &str = "Create a collection with N first";
+pub const MSG_COLLECTION_NONE: &str = "Create a collection with n first";
 pub const MSG_COLLECTION_NO_HOSTS: &str = "No custom collections available";
 pub const MSG_HOST_NOT_IN_COLLECTION: &str = "Host is not in the current collection";
 pub const MSG_COLLECTION_HOST_ADDED_ALREADY: &str = "Host is already in this collection";
 pub const MSG_COLLECTION_HOST_NOT_FOUND: &str = "Host alias not found in ~/.ssh/config";
 
-pub const KEY_NEW_COLLECTION: char = 'N';
+pub const KEY_NEW_COLLECTION: char = 'n';
 pub const KEY_ADD_TO_COLLECTION: char = 'a';
-pub const KEY_HOST_NOTE: char = 'n';
+pub const KEY_HOST_NOTE: char = 'b';
 pub const KEY_HELP: char = '?';
 pub const KEY_REMOVE_FROM_COLLECTION: char = 'd';
 pub const KEY_DISCONNECT: char = 'q';
