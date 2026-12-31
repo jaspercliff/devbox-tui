@@ -1365,7 +1365,13 @@ pub(super) fn render_viewer_modal(
     );
 }
 
-pub(super) fn render_conflict_edit_modal(frame: &mut Frame, area: Rect, path: &str, buffer: &str) {
+pub(super) fn render_conflict_edit_modal(
+    frame: &mut Frame,
+    area: Rect,
+    path: &str,
+    title: &str,
+    buffer: &str,
+) {
     let modal_area = theme::centered_rect(area, 78, 20);
     frame.render_widget(Clear, modal_area);
     click::add(modal_area, Click::ModalOverlay);
@@ -1376,7 +1382,7 @@ pub(super) fn render_conflict_edit_modal(frame: &mut Frame, area: Rect, path: &s
         .style(Style::default().bg(theme::bg_float()))
         .title(Line::from(vec![
             Span::styled(
-                TITLE_CONFLICT_EDIT,
+                title.to_string(),
                 Style::default()
                     .fg(theme::yellow())
                     .add_modifier(Modifier::BOLD),

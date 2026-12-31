@@ -312,6 +312,9 @@ impl DockerModule {
                 KeyCode::Char('l') => self.set_detail_tab(DetailTab::Logs, tx),
                 KeyCode::Char('i') => self.set_detail_tab(DetailTab::Inspect, tx),
                 KeyCode::Char('s') => self.set_detail_tab(DetailTab::Stats, tx),
+                KeyCode::Char('e') if self.sub_tab == DockerSubTab::Compose => {
+                    self.open_compose_config(0, tx)
+                }
                 _ => {}
             }
             return;
@@ -343,6 +346,9 @@ impl DockerModule {
             }
             KeyCode::Char('e') if self.sub_tab == DockerSubTab::Containers => {
                 self.open_exec_shell(tx)
+            }
+            KeyCode::Char('e') if self.sub_tab == DockerSubTab::Compose => {
+                self.open_compose_config(0, tx)
             }
             KeyCode::Char('E') if self.sub_tab == DockerSubTab::Containers => {
                 if let Some(c) = self.selected_container() {

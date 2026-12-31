@@ -15,6 +15,7 @@
 - **容器文件浏览器**：`f` 打开选中容器的文件浏览器，可浏览子目录、返回上级、用 `v` 标记多个文件/目录、`V` 全选、`/` 跳转绝对路径、`y` 批量拷贝到当前工作目录；完整解析 tar 中的所有条目（含 PAX / GNU 长文件名、目录递归），保留相对目录结构并阻止路径穿越与覆盖已有文件
 - **Compose 目录树**：容器页列表焦点按 `v` 切换目录树分组（按 `com.docker.compose.project` 把容器收进项目目录，如 `blog` 下展开 `web` / `server`，无项目的容器归到 `Standalone`）。目录行显示 `▾/▸ 项目名 (running/total)`，`Enter` / `l` / 单击目录行折叠展开，双击容器行进入日志详情；折叠状态持久化到会话。出现过一次的项目目录会保留，即使容器全部停止或移除，目录结构不会随刷新抖动
 - **Compose 项目视图**：`m` 进入 Compose 项目列表；项目级操作 `u`（`compose up -d`）、`dd` / `x`（`compose down`，带确认）、`R`（`compose restart`）、`l`（`compose logs -f` 项目日志流）。命令通过 `com.docker.compose.project.working_dir` 定位 compose 文件目录，不阻塞 TUI 并展示完整输出
+- **编辑 compose 配置文件**：详情区 `Config` 一栏的每个配置文件路径都是可点击链接（青色下划线），单击即在外部编辑器（`$EDITOR`，默认 `nvim`；嵌入宿主 Neovim 时在宿主中打开）打开对应文件；Compose 页列表 / 详情焦点按 `e` 或点击 `Edit` 按钮打开首个配置文件。文件不存在时提示而不打开空缓冲区
 - **状态自动刷新**：容器列表每 12 个 tick（默认约 3 秒）轮询一次 `list_containers`，运行状态、重启次数、端口等自动更新；只刷容器列表，不重复拉取镜像 / 网络 / 卷。弹窗、输入框、搜索期间暂停轮询，选中项按容器 ID 或目录名保持稳定
 - **清理（Prune）**：`X` 对当前子标签执行清理（已停止容器 / 悬空镜像 / 未使用卷 / 未使用网络），带确认弹窗并提示回收空间
 - **网络 / 卷列表**：`n` 查看网络（Driver、Scope、Subnet、Gateway、Internal、容器数），`V` 查看卷（Driver、Size、Refs、Created、Mountpoint），`dd` / `x` 删除
@@ -35,13 +36,14 @@
 | `Ctrl+d` / `Ctrl+u` | 详情或列表半页滚动 |
 | `Tab`、`Ctrl+h/j/k/l`、`Ctrl+w` + `h/j/k/l/w` | 列表 / 详情焦点切换 |
 | `l`（列表焦点） | 打开光标下项目（目录折叠 / 进入详情 / Compose 日志） |
+| 鼠标单击 Config 路径 / `Edit` | 在外部编辑器中打开对应 compose 配置文件（多配置文件可分别点击） |
 | `s` / `R` / `p`（列表焦点） | 启动或停止 / 重启 / 暂停或恢复（容器）；`R` 重启项目（Compose）；`p` 拉取镜像（镜像页） |
 | `u`（列表焦点） | Compose `up -d`（Compose 项目页） |
 | `dd` / `x` / `Delete` | 删除选中项（Compose 页为 down，需确认） |
 | `X` | Prune 清理当前子标签未使用资源（需确认） |
 | `b` | 切换后端 / Docker context / Podman |
 | `N` | 创建并运行容器表单 |
-| `e` / `E`（列表焦点） | 进入容器交互式 Shell / 执行单条命令（`sh -c`） |
+| `e` / `E`（列表焦点） | 进入容器交互式 Shell / 执行单条命令（`sh -c`）；Compose 页 `e` 在编辑器中打开首个 compose 配置文件 |
 | `v`（容器，列表焦点） | 切换 Compose 目录树分组 |
 | `f`（容器，列表焦点） | 打开容器文件浏览器 |
 | `w` | 保存当前容器 / Compose 项目日志到文件（弹窗可改路径，支持 `~` 与绝对/相对路径） |

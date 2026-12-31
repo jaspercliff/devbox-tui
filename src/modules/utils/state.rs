@@ -1,3 +1,5 @@
+use super::constants::*;
+use crate::external_edit::ExternalEdit;
 use crate::modules::utils::tools::{DiffLine, JwtDecoded, PortProcess};
 use ratatui::widgets::TableState;
 use tui_textarea::TextArea;
@@ -50,9 +52,55 @@ pub struct UtilsModule {
     pub port_table_state: TableState,
     pub port_confirm: Option<PortConfirm>,
 
+    /// Draft currently open in the external editor, if any.
+    pub(super) external_edit: Option<UtilsExternalEdit>,
+
     pub(super) pending_g: bool,
     pub(super) pending_ctrl_w: bool,
     pub(super) space_pending: bool,
+}
+
+/// Multi-line input that can be handed off to the external editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UtilsEditTarget {
+    Json,
+    Base64,
+    Jwt,
+    DiffLeft,
+    DiffRight,
+}
+
+impl UtilsEditTarget {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Json => EDIT_LABEL_JSON,
+            Self::Base64 => EDIT_LABEL_BASE64,
+            Self::Jwt => EDIT_LABEL_JWT,
+            Self::DiffLeft => EDIT_LABEL_DIFF_LEFT,
+            Self::DiffRight => EDIT_LABEL_DIFF_RIGHT,
+        }
+    }
+
+    pub(super) fn file_name(self) -> &'static str {
+        match self {
+            Self::Json => EDIT_FILE_JSON,
+            Self::Base64 => EDIT_FILE_BASE64,
+            Self::Jwt => EDIT_FILE_JWT,
+            Self::DiffLeft => EDIT_FILE_DIFF_LEFT,
+            Self::DiffRight => EDIT_FILE_DIFF_RIGHT,
+        }
+    }
+}
+
+pub(super) struct UtilsExternalEdit {
+    pub(super) target: UtilsEditTarget,
+    pub(super) edit: ExternalEdit,
+}
+
+impl UtilsExternalEdit {
+    pub(super) fn new(target: UtilsEditTarget, edit: ExternalEdit) -> Self {
+        Self { target, edit }
+    }
 }
 
 /// Click kinds used with `crate::click::Click::Module(kind, a, b)`.

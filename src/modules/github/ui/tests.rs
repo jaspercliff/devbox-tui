@@ -247,6 +247,20 @@ fn wide_contributions() -> GhContributionCalendar {
 
 const CONTRIB_NARROW_WEEKS: usize = 40;
 
+fn sample_overview() -> GhRepoOverview {
+    GhRepoOverview {
+        open_pulls: 3,
+        open_issues: 1,
+        last_merge: Some(GhMergeInfo {
+            number: 12,
+            title: PR_TITLE_LOGIN.to_string(),
+            merged_at: "2026-12-30T10:00:00Z".to_string(),
+        }),
+        actions_total: 3,
+        actions_success: 2,
+    }
+}
+
 fn contrib_module() -> GitHubModule {
     let mut module = ready_module();
     module.sub_tab = GitHubTab::Summary;
@@ -1013,6 +1027,62 @@ fn test_contributions_loading_error_and_empty_states() {
     m.contrib_error = Some(ERROR_BOOM.to_string());
     let text = render_text(&mut m);
     assert!(text.contains(&format!("{LIST_ERROR_PREFIX}{ERROR_BOOM}")));
+}
+
+#[test]
+fn test_repo_overview_panel_rendering() {
+    let mut m = contrib_module();
+    m.overview = Some(sample_overview());
+    let text = render_text(&mut m);
+    assert!(text.contains(PANE_TITLE_REPO_OVERVIEW));
+    assert!(text.contains("PRs 3 open"));
+    assert!(text.contains("Issues 1 open"));
+    assert!(text.contains("Actions 7d: 67% (2/3)"));
+    assert!(text.contains("Last merged: #12 Fix login · 2026-12-30"));
+
+    // No completed runs and no merge produce fallbacks instead of NaN/empty ids.
+    m.overview = Some(GhRepoOverview {
+        open_pulls: 0,
+        open_issues: 0,
+        last_merge: None,
+        actions_total: 0,
+        actions_success: 0,
+    });
+    let text = render_text(&mut m);
+    assert!(text.contains("PRs 0 open"));
+    assert!(text.contains(OVERVIEW_ACTIONS_NONE));
+    assert!(text.contains(OVERVIEW_LAST_MERGED_NONE));
+
+    // Long merge titles are truncated so the rest of the strip stays visible.
+    let long_title = "A very long pull request title that keeps going and going";
+    m.overview = Some(GhRepoOverview {
+        last_merge: Some(GhMergeInfo {
+            number: 7,
+            title: long_title.to_string(),
+            merged_at: "2026-12-30T10:00:00Z".to_string(),
+        }),
+        ..GhRepoOverview::default()
+    });
+    let text = render_text(&mut m);
+    assert!(text.contains(ELLIPSIS));
+    assert!(!text.contains(long_title));
+
+    // Loading and inline error states.
+    m.overview = None;
+    m.overview_loading = true;
+    m.spinner_frame = 2;
+    let text = render_text(&mut m);
+    assert!(text.contains(OVERVIEW_LOADING.trim()));
+    assert!(text.contains(SPINNER_FRAMES[2]));
+
+    m.overview_loading = false;
+    m.overview_error = Some(ERROR_BOOM.to_string());
+    let text = render_text(&mut m);
+    assert!(text.contains(&format!("{OVERVIEW_ERROR_PREFIX}{ERROR_BOOM}")));
+
+    m.overview_error = None;
+    let text = render_text(&mut m);
+    assert!(text.contains(OVERVIEW_EMPTY.trim()));
 }
 
 #[test]

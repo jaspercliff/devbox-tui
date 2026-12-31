@@ -9,6 +9,7 @@
 - Diff：左右文本对比，统一 diff 输出、增删计数，`Space r` 重新计算
 - JWT：解码 Header / Payload，显示过期状态与签发时间，`Space r` 解码
 - KillPort：列出本机监听端口与进程，`/` 按端口过滤，`x` / `Space X` / `Space K` 结束进程（带确认）
+- 外部编辑器：JSON / Base64 / JWT / Diff 左右输入按 `Ctrl+E` 交给 `$EDITOR`（默认 `nvim`；在 `xdeck.nvim` 浮窗中运行时回调宿主 Neovim），保存后回写当前窗格并自动重算输出，只读的 Diff 结果窗格会提示不可编辑
 
 ## 键位
 
@@ -16,6 +17,7 @@
 | --- | --- |
 | `[` / `]` | 切换工具（JSON / Base64 / Diff / JWT / KillPort） |
 | `i` / `Enter` | 编辑输入（`Esc` 完成并计算） |
+| `Ctrl+E` | 在外部编辑器（`$EDITOR` / 宿主 Neovim）中编辑当前输入，保存后回写并重算 |
 | `=` | JSON 格式化 |
 | `Space m` | JSON 压缩 |
 | `Space e` / `Space d`、`Space u` | Base64 编码 / 解码、URL-safe 切换 |

@@ -49,8 +49,58 @@ impl SshHost {
     }
 
     pub fn command_preview(&self) -> String {
+        if self.source == SshHostSource::UserConfig && self.hostname != self.alias {
+            let mut parts = vec![SSH_BIN.to_string()];
+            if let Some(port) = self.port
+                && port != DEFAULT_SSH_PORT
+            {
+                parts.push(SSH_FLAG_PORT.to_string());
+                parts.push(port.to_string());
+            }
+            if let Some(user) = &self.user {
+                parts.push(SSH_FLAG_LOGIN.to_string());
+                parts.push(user.clone());
+            }
+            if let Some(identity) = &self.identity_file {
+                parts.push(SSH_FLAG_IDENTITY.to_string());
+                parts.push(identity.clone());
+            }
+            parts.push(self.hostname.clone());
+            return parts.join(CMD_ARG_SEPARATOR.to_string().as_str());
+        }
         format!("{SSH_BIN} {}", self.alias)
     }
+}
+
+/// A manually added connection persisted in `~/.xdeck/ssh_hosts.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManualHost {
+    pub alias: String,
+    pub hostname: String,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub identity_file: Option<String>,
+}
+
+impl ManualHost {
+    pub fn to_ssh_host(&self) -> SshHost {
+        SshHost {
+            alias: self.alias.clone(),
+            hostname: self.hostname.clone(),
+            user: self.user.clone(),
+            port: self.port,
+            identity_file: self.identity_file.clone(),
+            proxy_jump: None,
+            source: SshHostSource::UserConfig,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManualHostStore {
+    pub hosts: Vec<ManualHost>,
 }
 
 #[derive(Debug, Clone)]
@@ -244,7 +294,7 @@ pub fn home_prefix(path: &str) -> String {
     path.to_string()
 }
 
-const HOME_TILDE: &str = "~";
+pub(super) const HOME_TILDE: &str = "~";
 
 #[derive(Debug, Clone)]
 pub enum SshDialog {
@@ -271,6 +321,14 @@ pub enum SshDialog {
     HostNote {
         alias: String,
         buffer: String,
+    },
+    HostAdd {
+        alias: String,
+        hostname: String,
+        user: String,
+        port: String,
+        identity_file: String,
+        field: u8,
     },
 }
 
@@ -313,6 +371,7 @@ pub(crate) mod click_kind {
     pub const BTN_FILTER: u16 = super::CLICK_BTN_FILTER;
     pub const BTN_COPY: u16 = super::CLICK_BTN_COPY;
     pub const BTN_NEW_COLLECTION: u16 = super::CLICK_BTN_NEW_COLLECTION;
+    pub const BTN_ADD_HOST: u16 = super::CLICK_BTN_ADD_HOST;
     pub const BTN_RENAME_COLLECTION: u16 = super::CLICK_BTN_RENAME_COLLECTION;
     pub const BTN_DELETE_COLLECTION: u16 = super::CLICK_BTN_DELETE_COLLECTION;
     pub const BTN_ADD_TO_COLLECTION: u16 = super::CLICK_BTN_ADD_TO_COLLECTION;

@@ -24,6 +24,19 @@ pub fn sanitize_inline(text: &str) -> String {
     out.trim().to_string()
 }
 
+/// Truncate to `max_chars` characters, appending an ellipsis when shortened.
+pub fn truncate_inline(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut out: String = text.chars().take(max_chars - 1).collect();
+    out.push_str(ELLIPSIS);
+    out
+}
+
 /// Sanitise a multi-line body (issue/PR description, comment, logs): expand
 /// tabs, drop carriage returns / control characters and split lines.
 pub fn sanitize_block(text: &str) -> Vec<String> {

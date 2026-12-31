@@ -28,6 +28,7 @@ src/
 ├── theme.rs           # TokyoNight Dark/Light 主题与 VimMode 状态色
 ├── tui.rs             # Raw mode / AlternateScreen / Panic Hook 管理
 ├── update.rs          # 启动版本检查、`x update` 下载与 SHA-256 校验
+├── external_edit.rs   # 多行草稿外部编辑：临时文件暂存、文件变更轮询、文本规范化（供 HTTP / Utils / Git / GitHub 复用）
 └── modules/
     ├── mod.rs         # Module trait 定义
     ├── ai/            # AI CLI 子进程封装（命令模板可配置，默认 `opencode run --format json`）、prompt 构造与输出清洗

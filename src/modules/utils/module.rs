@@ -1,8 +1,10 @@
+use super::constants::*;
 use super::state::*;
 use super::tools;
 use super::ui;
 use crate::{
     action::{Action, UtilsAction},
+    external_edit::ExternalEdit,
     modules::Module,
     modules::utils::tools::{copy_error_to_clipboard, copy_to_clipboard},
     modules::utils::tools::{kill_pid, kill_port},
@@ -11,6 +13,99 @@ use crate::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::{Frame, layout::Rect};
 use tokio::sync::mpsc;
+
+fn is_open_editor_key(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(KEY_OPEN_EDITOR)
+}
+
+impl UtilsModule {
+    fn active_edit_target(&self) -> Option<UtilsEditTarget> {
+        match (self.sub_tab, self.focus) {
+            (UtilsSubTab::Json, UtilsFocus::InputA) => Some(UtilsEditTarget::Json),
+            (UtilsSubTab::Base64, UtilsFocus::InputA) => Some(UtilsEditTarget::Base64),
+            (UtilsSubTab::Jwt, UtilsFocus::InputA) => Some(UtilsEditTarget::Jwt),
+            (UtilsSubTab::Diff, UtilsFocus::InputA) => Some(UtilsEditTarget::DiffLeft),
+            (UtilsSubTab::Diff, UtilsFocus::InputBOrOutput) => Some(UtilsEditTarget::DiffRight),
+            _ => None,
+        }
+    }
+
+    fn edit_target_content(&self, target: UtilsEditTarget) -> String {
+        match target {
+            UtilsEditTarget::Json => self.json_input.lines().join("\n"),
+            UtilsEditTarget::Base64 => self.b64_input.lines().join("\n"),
+            UtilsEditTarget::Jwt => self.jwt_input.lines().join(""),
+            UtilsEditTarget::DiffLeft => self.diff_left.lines().join("\n"),
+            UtilsEditTarget::DiffRight => self.diff_right.lines().join("\n"),
+        }
+    }
+
+    /// Hand the focused input over to the external editor (`Ctrl+E`).
+    fn open_current_in_editor(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        let Some(target) = self.active_edit_target() else {
+            let _ = tx.send(Action::Notify {
+                message: MSG_EDITOR_NO_TARGET.to_string(),
+                is_error: true,
+            });
+            return;
+        };
+        let content = self.edit_target_content(target);
+        match ExternalEdit::stage(target.file_name(), &content) {
+            Ok(edit) => {
+                edit.open(tx);
+                self.external_edit = Some(UtilsExternalEdit::new(target, edit));
+            }
+            Err(err) => {
+                let _ = tx.send(Action::Notify {
+                    message: err,
+                    is_error: true,
+                });
+            }
+        }
+    }
+
+    fn poll_external_edit(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        let Some(session) = self.external_edit.as_mut() else {
+            return;
+        };
+        let Some(text) = session.edit.poll() else {
+            return;
+        };
+        let target = session.target;
+        self.apply_external_edit(target, &text);
+        let _ = tx.send(Action::Notify {
+            message: format!(
+                "{MSG_EDITOR_UPDATED_PREFIX}{}{MSG_EDITOR_UPDATED_SUFFIX}",
+                target.label()
+            ),
+            is_error: false,
+        });
+    }
+
+    fn apply_external_edit(&mut self, target: UtilsEditTarget, text: &str) {
+        match target {
+            UtilsEditTarget::Json => {
+                self.json_input = Self::make_textarea(text);
+                self.run_json_format(false);
+            }
+            UtilsEditTarget::Base64 => {
+                self.b64_input = Self::make_textarea(text);
+            }
+            UtilsEditTarget::Jwt => {
+                self.jwt_input = Self::make_textarea(text);
+                self.run_jwt_decode();
+            }
+            UtilsEditTarget::DiffLeft => {
+                self.diff_left = Self::make_textarea(text);
+                self.recompute_diff();
+            }
+            UtilsEditTarget::DiffRight => {
+                self.diff_right = Self::make_textarea(text);
+                self.recompute_diff();
+            }
+        }
+    }
+}
 
 impl UtilsModule {
     fn cycle_tool(&mut self, forward: bool, tx: &mpsc::UnboundedSender<Action>) {
@@ -284,6 +379,10 @@ impl Module for UtilsModule {
             }
             return;
         }
+        if is_open_editor_key(&key) {
+            self.open_current_in_editor(tx);
+            return;
+        }
         if self.insert_mode {
             if key.code == KeyCode::Esc {
                 self.insert_mode = false;
@@ -507,6 +606,10 @@ impl Module for UtilsModule {
     }
 
     fn update(&mut self, action: &Action, tx: &mpsc::UnboundedSender<Action>) {
+        if matches!(action, Action::Tick) {
+            self.poll_external_edit(tx);
+            return;
+        }
         let Action::Utils(u_action) = action else {
             return;
         };
@@ -593,6 +696,7 @@ impl Module for UtilsModule {
             UtilsSubTab::Json => &[
                 ("[/]", "Tool"),
                 ("i", "Edit"),
+                ("C-e", "External editor"),
                 ("=", "Format"),
                 ("Space m", "Minify"),
                 ("Space c", "Clear"),
@@ -602,6 +706,7 @@ impl Module for UtilsModule {
             UtilsSubTab::Base64 => &[
                 ("[/]", "Tool"),
                 ("i", "Edit"),
+                ("C-e", "External editor"),
                 ("Space e/d", "Encode/Decode"),
                 ("Space u", "URL-safe"),
                 ("Space c", "Clear"),
@@ -610,6 +715,7 @@ impl Module for UtilsModule {
             UtilsSubTab::Diff => &[
                 ("[/]", "Tool"),
                 ("i", "Edit"),
+                ("C-e", "External editor"),
                 ("Space r", "Re-diff"),
                 ("Space c", "Clear"),
                 ("C-hjkl", "Pane"),
@@ -619,6 +725,7 @@ impl Module for UtilsModule {
             UtilsSubTab::Jwt => &[
                 ("[/]", "Tool"),
                 ("i", "Edit"),
+                ("C-e", "External editor"),
                 ("Space r", "Decode"),
                 ("Space c", "Clear"),
                 ("C-hjkl", "Pane"),
@@ -657,6 +764,61 @@ mod tests {
                 "unexpected notification: {message}"
             ),
             other => panic!("expected copy notification, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ctrl_e_edits_json_in_external_editor_and_applies_on_tick() {
+        let mut module = UtilsModule::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        module.sub_tab = UtilsSubTab::Json;
+        module.focus = UtilsFocus::InputA;
+        module.json_input = UtilsModule::make_textarea("{\"a\":1}");
+
+        let open_key = KeyEvent::new(KeyCode::Char(KEY_OPEN_EDITOR), KeyModifiers::CONTROL);
+        module.handle_key(open_key, &tx);
+        match rx.try_recv() {
+            Ok(Action::OpenCode { file, .. }) => assert!(file.ends_with(EDIT_FILE_JSON)),
+            other => panic!("expected OpenCode, got {other:?}"),
+        }
+        let path = module
+            .external_edit
+            .as_ref()
+            .unwrap()
+            .edit
+            .path()
+            .to_path_buf();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":1}\n");
+
+        std::fs::write(&path, "{\"b\":2}\n").unwrap();
+        module.update(&Action::Tick, &tx);
+        assert_eq!(module.json_input.lines().join("\n"), "{\"b\":2}");
+        assert!(module.json_output.contains("\"b\""));
+        match rx.try_recv() {
+            Ok(Action::Notify { message, is_error }) => {
+                assert!(!is_error);
+                assert!(message.contains(EDIT_LABEL_JSON));
+            }
+            other => panic!("expected notify, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ctrl_e_on_read_only_pane_reports_without_opening_editor() {
+        let mut module = UtilsModule::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        module.sub_tab = UtilsSubTab::Diff;
+        module.focus = UtilsFocus::DiffOutput;
+
+        let open_key = KeyEvent::new(KeyCode::Char(KEY_OPEN_EDITOR), KeyModifiers::CONTROL);
+        module.handle_key(open_key, &tx);
+        assert!(module.external_edit.is_none());
+        match rx.try_recv() {
+            Ok(Action::Notify { message, is_error }) => {
+                assert!(is_error);
+                assert_eq!(message, MSG_EDITOR_NO_TARGET);
+            }
+            other => panic!("expected notify, got {other:?}"),
         }
     }
 }

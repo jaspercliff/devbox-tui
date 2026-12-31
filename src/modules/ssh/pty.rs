@@ -50,7 +50,7 @@ impl PtySession {
             .map_err(|e| format!("{MSG_TERMINAL_START_FAILED}{e}"))?;
 
         let mut command = CommandBuilder::new(SSH_BIN);
-        command.args(client::build_interactive_args(&alias));
+        command.args(client::runtime_interactive_args(&alias));
         command.env(TERM_ENV, TERM_VALUE);
         command.env(COLORTERM_ENV, COLORTERM_VALUE);
 

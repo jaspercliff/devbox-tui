@@ -796,7 +796,7 @@ fn test_external_editor_updates_body_from_temp_file() {
     let (tx, mut rx) = mpsc::unbounded_channel();
 
     m.edit_body_in_editor(&tx);
-    let path = m.external_edit.as_ref().unwrap().path.clone();
+    let path = m.external_edit.as_ref().unwrap().edit.path().to_path_buf();
     assert!(path.ends_with("body.json"));
     match rx.try_recv() {
         Ok(Action::OpenCode {
@@ -839,7 +839,7 @@ fn test_external_editor_updates_doc_and_preserves_code_link() {
     let (tx, mut rx) = mpsc::unbounded_channel();
 
     m.edit_doc_in_editor(&tx);
-    let path = m.external_edit.as_ref().unwrap().path.clone();
+    let path = m.external_edit.as_ref().unwrap().edit.path().to_path_buf();
     assert!(path.ends_with("doc.md"));
     assert!(matches!(rx.try_recv(), Ok(Action::OpenCode { .. })));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old doc\n");

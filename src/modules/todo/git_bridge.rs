@@ -15,9 +15,11 @@ pub fn repo_collection_name() -> Option<String> {
 
 /// Current branch of the active repository (`None` outside a repo or when
 /// HEAD is detached).
+///
+/// This is a silent background probe (polled by the Todo module's tick); it
+/// must not report to the CLI command toast.
 pub fn current_branch() -> Option<String> {
     let root = client::active_repo_root()?;
-    crate::cli_trace::report(GIT_COMMAND, &GIT_CURRENT_BRANCH_ARGS);
     let output = std::process::Command::new(GIT_COMMAND)
         .current_dir(root)
         .args(GIT_CURRENT_BRANCH_ARGS)

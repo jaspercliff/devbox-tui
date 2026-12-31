@@ -198,3 +198,95 @@ fn test_file_browser_copy_targets_dedup_and_fallback() {
         vec!["/etc".to_string(), "/var/log".to_string()]
     );
 }
+
+const DEMO_COMPOSE_CONFIG: &str = "/tmp/xdeck-demo/docker-compose.yml";
+
+fn demo_compose_module() -> crate::modules::docker::DockerModule {
+    use tokio::sync::mpsc;
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut module = crate::modules::docker::DockerModule::new(&tx);
+    module.sub_tab = crate::modules::docker::DockerSubTab::Compose;
+    module.containers.push(ContainerItem {
+        id: "blog-web".to_string(),
+        short_id: "blog-web".to_string(),
+        name: "blog-web-1".to_string(),
+        image: "nginx:latest".to_string(),
+        state: "running".to_string(),
+        status: "Up 1 minute".to_string(),
+        ports: String::new(),
+        compose_project: Some(DEMO_COMPOSE_PROJECT.to_string()),
+        compose_service: Some(DEMO_COMPOSE_SERVICE.to_string()),
+        compose_working_dir: None,
+        compose_config_files: Some(DEMO_COMPOSE_CONFIG.to_string()),
+    });
+    module.compose_table_state.select(Some(0));
+    module
+}
+
+#[tokio::test]
+async fn test_compose_config_path_is_clickable() {
+    use crate::click::{self, Click};
+    use crate::modules::docker::click_kind::COMPOSE_CONFIG;
+
+    let mut module = demo_compose_module();
+    click::clear();
+    let backend = ratatui::backend::TestBackend::new(160, 40);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| render_docker(&mut module, frame, frame.area()))
+        .unwrap();
+    let lines = buffer_lines(&terminal);
+
+    let (row, line) = lines
+        .iter()
+        .enumerate()
+        .find(|(_, line)| line.contains(DEMO_COMPOSE_CONFIG))
+        .expect("config path rendered in compose detail");
+    let byte_idx = line.find(DEMO_COMPOSE_CONFIG).expect("path column");
+    let col = line[..byte_idx].chars().count() as u16;
+    assert_eq!(
+        click::hit(col, row as u16),
+        Some(Click::Module(COMPOSE_CONFIG, 0, 0)),
+        "clicking the config path must hit its own region: {line:?}"
+    );
+    click::clear();
+}
+
+#[tokio::test]
+async fn test_open_compose_config_sends_editor_action() {
+    let mut module = demo_compose_module();
+    let path =
+        std::env::temp_dir().join(format!("xdeck-compose-config-{}.yml", std::process::id()));
+    std::fs::write(&path, "services: {}\n").unwrap();
+    let path_str = path.to_string_lossy().into_owned();
+    let mut container = module.containers[0].clone();
+    container.compose_config_files = Some(path_str.clone());
+    module.containers[0] = container;
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    module.handle_key(
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('e'),
+            crossterm::event::KeyModifiers::NONE,
+        ),
+        &tx,
+    );
+    let mut opened = None;
+    while let Ok(action) = rx.try_recv() {
+        if let crate::action::Action::OpenCode { file, .. } = action {
+            opened = Some(file);
+        }
+    }
+    assert_eq!(opened.as_deref(), Some(path_str.as_str()));
+
+    let _ = std::fs::remove_file(&path);
+    module.containers[0].compose_config_files = Some(DEMO_COMPOSE_CONFIG.to_string());
+    module.open_compose_config(0, &tx);
+    let missing = rx.try_recv().expect("missing file notification");
+    assert!(matches!(
+        missing,
+        crate::action::Action::Notify { ref message, is_error: true }
+            if message.contains(DEMO_COMPOSE_CONFIG)
+    ));
+}

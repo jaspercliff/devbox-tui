@@ -5,8 +5,8 @@ use crate::modules::{
     },
     git::client::GitSnapshot,
     github::client::{
-        GhContributionCalendar, GhError, GhIssue, GhIssueDetail, GhPr, GhPrDetail, GhRepo, GhRun,
-        GhRunDetail,
+        GhContributionCalendar, GhError, GhIssue, GhIssueDetail, GhPr, GhPrDetail, GhRepo,
+        GhRepoOverview, GhRun, GhRunDetail,
     },
     http::client::HttpResponseData,
     ssh::{PortForward, SshOutput, TransferEntry, TransferProgress, TransferSide},
@@ -304,6 +304,10 @@ pub enum GitHubAction {
         seq: u64,
         year: i32,
         result: Result<GhContributionCalendar, GhError>,
+    },
+    RepoOverviewLoaded {
+        seq: u64,
+        result: Result<GhRepoOverview, GhError>,
     },
     PullDetailLoaded {
         seq: u64,

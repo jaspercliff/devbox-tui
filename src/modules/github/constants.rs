@@ -66,6 +66,7 @@ pub const RUN_DETAIL_FIELDS: &str = "databaseId,name,displayTitle,status,conclus
 
 // ── gh api graphql (contribution calendar) ─────────────────────────────────
 pub const CMD_API_GRAPHQL: &[&str] = &["api", "graphql"];
+pub const CMD_API: &[&str] = &["api"];
 pub const FLAG_RAW_FIELD: &str = "-f";
 pub const GRAPHQL_QUERY_PREFIX: &str = "query=";
 pub const GRAPHQL_ERROR_JOIN: &str = "; ";
@@ -78,6 +79,39 @@ pub const CONTRIB_LEVEL_FIRST_QUARTILE: &str = "FIRST_QUARTILE";
 pub const CONTRIB_LEVEL_SECOND_QUARTILE: &str = "SECOND_QUARTILE";
 pub const CONTRIB_LEVEL_THIRD_QUARTILE: &str = "THIRD_QUARTILE";
 pub const CONTRIB_LEVEL_FOURTH_QUARTILE: &str = "FOURTH_QUARTILE";
+
+// ── repository overview (Summary) ─────────────────────────────────────────
+pub const REPO_OVERVIEW_QUERY: &str = "query { repository(owner: \"{owner}\", name: \"{name}\") { pullRequests(states: OPEN) { totalCount } issues(states: OPEN) { totalCount } merged: pullRequests(states: MERGED, first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number title mergedAt } } } }";
+pub const PH_OWNER: &str = "{owner}";
+pub const PH_NAME: &str = "{name}";
+pub const PH_PER_PAGE: &str = "{per_page}";
+pub const REPO_NAME_SEPARATOR: char = '/';
+pub const OVERVIEW_ACTIONS_ENDPOINT_FORMAT: &str = "repos/{repo}/actions/runs?per_page={per_page}";
+pub const OVERVIEW_ACTIONS_PER_PAGE: u32 = 100;
+pub const OVERVIEW_ACTIONS_WINDOW_DAYS: i64 = 7;
+pub const ERR_OVERVIEW_BAD_REPO: &str = "Invalid repository name (expected owner/name)";
+pub const ERR_OVERVIEW_MISSING_DATA: &str =
+    "GitHub response did not include repository overview data";
+pub const RUN_CONCLUSION_EMPTY: &str = "";
+pub const OVERVIEW_PANEL_HEIGHT: u16 = 3;
+pub const PANE_TITLE_REPO_OVERVIEW: &str = " Repository ";
+pub const OVERVIEW_LOADING: &str = " Loading repository overview…";
+pub const OVERVIEW_EMPTY: &str = " —";
+pub const OVERVIEW_ERROR_PREFIX: &str = " Failed to load: ";
+pub const OVERVIEW_SEPARATOR: &str = " · ";
+pub const OVERVIEW_PRS_FORMAT: &str = "PRs {open_pulls} open";
+pub const OVERVIEW_ISSUES_FORMAT: &str = "Issues {open_issues} open";
+pub const OVERVIEW_ACTIONS_FORMAT: &str = "Actions 7d: {rate}% ({success}/{total})";
+pub const OVERVIEW_ACTIONS_NONE: &str = "Actions 7d: no completed runs";
+pub const OVERVIEW_LAST_MERGED_FORMAT: &str = "Last merged: #{number} {title} · {date}";
+pub const OVERVIEW_LAST_MERGED_NONE: &str = "Last merged: none";
+pub const OVERVIEW_TITLE_MAX_CHARS: usize = 32;
+pub const OVERVIEW_DATE_CHARS: usize = 10;
+pub const ELLIPSIS: &str = "…";
+pub const PH_OPEN_PULLS: &str = "{open_pulls}";
+pub const PH_OPEN_ISSUES: &str = "{open_issues}";
+pub const PH_RATE: &str = "{rate}";
+pub const PH_SUCCESS: &str = "{success}";
 
 pub const PH_VIEW: &str = "{view}";
 pub const VIEW_COMMAND_REFRESH: &str = "refresh";
@@ -389,13 +423,18 @@ pub const ERROR_MODAL_HINT: &str = "y copy · Esc close";
 // ── modal: input ───────────────────────────────────────────────────────────
 pub const TITLE_COMMENT_ISSUE: &str = " Comment on Issue #{number} ";
 pub const COMMENT_PLACEHOLDER: &str = "Write a comment…";
-pub const COMMENT_HINT: &str = "Ctrl+S submit · Esc cancel";
+pub const COMMENT_HINT: &str = "Ctrl+E editor · Ctrl+S submit · Esc cancel";
 pub const TITLE_NEW_ISSUE: &str = " New Issue ";
 pub const NEW_ISSUE_TITLE_LABEL: &str = "Title";
 pub const NEW_ISSUE_BODY_LABEL: &str = "Body";
 pub const NEW_ISSUE_TITLE_PLACEHOLDER: &str = "Issue title…";
 pub const NEW_ISSUE_BODY_PLACEHOLDER: &str = "Describe the issue… (optional)";
-pub const NEW_ISSUE_HINT: &str = "Tab switch field · Ctrl+S submit · Esc cancel";
+pub const NEW_ISSUE_HINT: &str = "Tab switch field · Ctrl+E editor · Ctrl+S submit · Esc cancel";
+pub const EDIT_FILE_COMMENT_BODY: &str = "comment.md";
+pub const EDIT_FILE_ISSUE_BODY: &str = "issue-body.md";
+pub const MSG_COMMENT_UPDATED: &str = "Updated comment from editor";
+pub const MSG_ISSUE_BODY_UPDATED: &str = "Updated issue body from editor";
+pub const KEY_OPEN_EDITOR: char = 'e';
 pub const INPUT_CURSOR: &str = "▏";
 pub const INPUT_PREFIX: &str = "> ";
 

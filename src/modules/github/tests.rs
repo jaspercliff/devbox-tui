@@ -245,6 +245,20 @@ fn old_sample_contributions() -> GhContributionCalendar {
     calendar
 }
 
+fn sample_overview() -> GhRepoOverview {
+    GhRepoOverview {
+        open_pulls: 3,
+        open_issues: 1,
+        last_merge: Some(GhMergeInfo {
+            number: 12,
+            title: PR_TITLE_LOGIN.to_string(),
+            merged_at: "2026-12-30T10:00:00Z".to_string(),
+        }),
+        actions_total: 3,
+        actions_success: 2,
+    }
+}
+
 fn contrib_module() -> GitHubModule {
     let mut module = ready_module();
     module.sub_tab = GitHubTab::Summary;
@@ -668,6 +682,45 @@ fn test_comment_input_flow() {
     m.issue_state.select(None);
     press(&mut m, KeyCode::Char('c'), &tx);
     assert!(m.input.is_none());
+}
+
+#[test]
+fn test_ctrl_e_opens_external_editor_and_applies_comment_body() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut m = ready_module();
+    m.sub_tab = GitHubTab::Issues;
+    m.issues = vec![sample_issue(5, ISSUE_TITLE_CRASH)];
+    m.issue_state.select(Some(0));
+
+    press(&mut m, KeyCode::Char('c'), &tx);
+    for ch in "draft".chars() {
+        press(&mut m, KeyCode::Char(ch), &tx);
+    }
+    assert_eq!(comment_state(&m), (5, "draft".to_string()));
+
+    press_ctrl(&mut m, KEY_OPEN_EDITOR, &tx);
+    match rx.try_recv() {
+        Ok(Action::OpenCode { file, .. }) => assert!(file.ends_with(EDIT_FILE_COMMENT_BODY)),
+        other => panic!("expected OpenCode, got {other:?}"),
+    }
+    let path = m.external_edit.as_ref().unwrap().edit.path().to_path_buf();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft\n");
+
+    std::fs::write(&path, "edited\nbody\n").unwrap();
+    m.update(&Action::Tick, &tx);
+    assert_eq!(comment_state(&m), (5, "edited\nbody".to_string()));
+    match rx.try_recv() {
+        Ok(Action::Notify { message, is_error }) => {
+            assert_eq!(message, MSG_COMMENT_UPDATED);
+            assert!(!is_error);
+        }
+        other => panic!("expected notify, got {other:?}"),
+    }
+
+    // Closing the modal drops the session so later editor writes are ignored.
+    press(&mut m, KeyCode::Esc, &tx);
+    assert!(m.input.is_none());
+    assert!(m.external_edit.is_none());
 }
 
 #[test]
@@ -1526,7 +1579,8 @@ async fn test_contribution_year_switching() {
     press(&mut m, KeyCode::Char('r'), &tx);
     assert!(m.contrib_loading);
     assert!(m.contributions.is_none());
-    assert_eq!(m.pending, 1);
+    assert!(m.overview_loading);
+    assert_eq!(m.pending, 2);
 }
 
 #[tokio::test]
@@ -1636,12 +1690,13 @@ async fn test_contribution_switch_tab_and_refresh_guards() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut m = ready_module();
 
-    // Switching to Summary starts a calendar load instead of a list load.
+    // Switching to Summary starts both the calendar and repository overview loads.
     m.sub_tab = GitHubTab::Pulls;
     press(&mut m, KeyCode::Char('1'), &tx);
     assert_eq!(m.sub_tab, GitHubTab::Summary);
     assert!(m.contrib_loading);
-    assert_eq!(m.pending, 1);
+    assert!(m.overview_loading);
+    assert_eq!(m.pending, 2);
 
     // Re-entering the tab with the year already loaded does not reload.
     m.contrib_seq = 7;
@@ -1666,4 +1721,89 @@ async fn test_contribution_switch_tab_and_refresh_guards() {
     m.activate(&tx);
     assert!(m.contributions.is_none());
     assert!(m.contrib_selected.is_none());
+    assert!(m.overview.is_none());
+    assert!(!m.overview_loading);
+}
+
+#[tokio::test]
+async fn test_repo_overview_load_callbacks_and_refresh() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut m = contrib_module();
+    m.sub_tab = GitHubTab::Pulls;
+    m.contributions = None;
+    m.pending = 0;
+
+    press(&mut m, KeyCode::Char('1'), &tx);
+    assert!(m.contrib_loading);
+    assert!(m.overview_loading);
+    assert_eq!(m.pending, 2);
+    let seq = m.overview_seq;
+
+    // Stale overview responses are ignored.
+    m.update(
+        &Action::GitHub(GitHubAction::RepoOverviewLoaded {
+            seq: seq.wrapping_sub(1),
+            result: Ok(sample_overview()),
+        }),
+        &tx,
+    );
+    assert!(m.overview.is_none());
+    assert!(m.overview_loading);
+
+    m.pending = 1;
+    m.update(
+        &Action::GitHub(GitHubAction::RepoOverviewLoaded {
+            seq,
+            result: Ok(sample_overview()),
+        }),
+        &tx,
+    );
+    assert!(m.overview.is_some());
+    assert!(!m.overview_loading);
+    assert!(m.overview_error.is_none());
+    assert_eq!(m.pending, 0);
+
+    // Re-entering Summary keeps the cached overview.
+    assert!(m.handle_command(VIEW_COMMAND_PRS, &tx));
+    let seq_before = m.overview_seq;
+    assert!(m.handle_command(VIEW_COMMAND_SUMMARY, &tx));
+    assert_eq!(m.overview_seq, seq_before);
+    assert!(!m.overview_loading);
+
+    // Refresh forces both overview and calendar reloads.
+    m.pending = 0;
+    press(&mut m, KeyCode::Char('r'), &tx);
+    assert!(m.overview_loading);
+    assert!(m.overview.is_none());
+    assert!(m.contrib_loading);
+    assert_eq!(m.pending, 2);
+
+    // Non-environment failure is inline and clears the overview.
+    let seq = m.overview_seq;
+    m.pending = 1;
+    m.update(
+        &Action::GitHub(GitHubAction::RepoOverviewLoaded {
+            seq,
+            result: Err(GhError::Failed(ERROR_BOOM.to_string())),
+        }),
+        &tx,
+    );
+    assert_eq!(m.overview_error.as_deref(), Some(ERROR_BOOM));
+    assert!(m.overview.is_none());
+    assert!(m.fatal.is_none());
+
+    // Environment failures switch the whole module into the fatal state.
+    m.overview_seq = m.overview_seq.wrapping_add(1);
+    m.overview_loading = true;
+    m.pending = 1;
+    m.update(
+        &Action::GitHub(GitHubAction::RepoOverviewLoaded {
+            seq: m.overview_seq,
+            result: Err(GhError::MissingCli),
+        }),
+        &tx,
+    );
+    assert_eq!(m.fatal, Some(GhError::MissingCli));
+    assert!(!m.overview_loading);
+    assert!(m.overview.is_none());
 }

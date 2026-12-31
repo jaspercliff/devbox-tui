@@ -669,16 +669,17 @@ fn render_backend_selector(
     );
 }
 
+pub(super) fn kv_label(k: &str) -> Span<'static> {
+    Span::styled(
+        format!("{k:<10}: "),
+        Style::default()
+            .fg(theme::yellow())
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
 pub(super) fn kv_line<'a>(k: &'a str, v: &'a str) -> Line<'a> {
-    Line::from(vec![
-        Span::styled(
-            format!("{k:<10}: "),
-            Style::default()
-                .fg(theme::yellow())
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(v),
-    ])
+    Line::from(vec![kv_label(k), Span::raw(v)])
 }
 
 pub(super) fn section_line(title: &str) -> Line<'_> {

@@ -24,7 +24,8 @@ pub(super) mod click_kind {
     pub const INPUT: u16 = 6; // a = 255 submit, otherwise focus Run form field
     pub const FILE_ROW: u16 = 7; // a = visible file browser row index
     pub const BACKEND_ROW: u16 = 8; // a = connection index
-    pub const MODAL_ACTION: u16 = 9; // a = 0 close, 1 copy, 2 up, 3 down, 4 restart, 5 logs, 6 goto
+    pub const MODAL_ACTION: u16 = 9; // a = 0 close, 1 copy, 2 up, 3 down, 4 restart, 5 logs, 6 goto, 7 edit
+    pub const COMPOSE_CONFIG: u16 = 10; // a = config file index in the selected compose project
     pub const MODAL_CLOSE: u16 = 0;
     pub const MODAL_COPY: u16 = 1;
     pub const MODAL_UP: u16 = 2;
@@ -32,6 +33,7 @@ pub(super) mod click_kind {
     pub const MODAL_RESTART: u16 = 4;
     pub const MODAL_LOGS: u16 = 5;
     pub const MODAL_GOTO: u16 = 6;
+    pub const MODAL_EDIT: u16 = 7;
 }
 
 use std::collections::VecDeque;
@@ -180,7 +182,7 @@ impl Module for DockerModule {
             ("dd/x", "删除（Compose 页为 down）"),
             ("c/i/n/V/m", "容器/镜像/网络/卷/Compose"),
             ("s/R/p", "启停/重启/暂停"),
-            ("e/E", "Shell/Exec 命令"),
+            ("e/E", "Shell/Exec（Compose 页 e 编辑 compose 文件）"),
             ("f/w/F", "文件/保存日志/跟随"),
             ("v", "Compose 目录树分组"),
             ("b/X/N", "后端/Prune/运行容器"),

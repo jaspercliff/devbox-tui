@@ -12,6 +12,9 @@ pub const SSH_FLAG_OPTION: &str = "-o";
 pub const SSH_FLAG_LOCAL_FORWARD: &str = "-L";
 pub const SSH_FLAG_NO_TTY: &str = "-T";
 pub const SSH_FLAG_FORCE_TTY: &str = "-tt";
+pub const SSH_FLAG_PORT: &str = "-p";
+pub const SSH_FLAG_LOGIN: &str = "-l";
+pub const SSH_FLAG_IDENTITY: &str = "-i";
 
 pub const SSH_OPTION_BATCH_MODE: &str = "BatchMode=yes";
 pub const SSH_OPTION_CONNECT_TIMEOUT: &str = "ConnectTimeout=10";
@@ -37,12 +40,14 @@ pub const MAX_PORT: u16 = u16::MAX;
 pub const MAX_ALIAS_LEN: usize = 128;
 pub const MAX_COMMAND_LEN: usize = 4096;
 pub const MAX_REMOTE_HOST_LEN: usize = 255;
+pub const MAX_USERNAME_LEN: usize = 64;
 pub const MAX_HOSTS: usize = 200;
 pub const MAX_RECENT_HOSTS: usize = 10;
 pub const MAX_OUTPUT_CHARS: usize = 64 * 1024;
 pub const MAX_OUTPUT_LINES: u16 = 4096;
 pub const MAX_FORWARDS: usize = 16;
 pub const MAX_CONFIG_LINE_LEN: usize = 8192;
+pub const MANUAL_HOSTS_FILE: &str = "ssh_hosts.json";
 
 pub const MSG_NO_SSH_CONFIG: &str =
     "No SSH hosts found: add Host entries to ~/.ssh/config or ssh_hosts in config.json";
@@ -51,6 +56,13 @@ pub const MSG_INVALID_ALIAS: &str = "Invalid SSH host alias";
 pub const MSG_INVALID_COMMAND: &str = "Invalid remote command";
 pub const MSG_INVALID_PORT: &str = "Invalid port number";
 pub const MSG_INVALID_REMOTE_HOST: &str = "Invalid remote host";
+pub const MSG_INVALID_USER: &str = "Invalid SSH user";
+pub const MSG_INVALID_IDENTITY: &str = "Invalid identity file path";
+pub const MSG_HOST_ALREADY_EXISTS: &str = "SSH connection already exists";
+pub const MSG_HOST_LIMIT: &str = "Maximum number of SSH hosts reached";
+pub const MSG_HOST_ADDED: &str = "Added SSH connection: ";
+pub const MSG_HOST_SAVE_FAILED: &str = "Failed to save SSH connection: ";
+pub const MSG_STATE_DIR_UNAVAILABLE: &str = "cannot resolve ~/.xdeck state directory";
 pub const MSG_DUPLICATE_FORWARD: &str = "Local port already forwarded";
 pub const MSG_FORWARDS_FULL: &str = "Maximum number of active forwards reached";
 pub const MSG_SSH_NOT_FOUND: &str = "ssh executable not found in PATH";
@@ -95,6 +107,7 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Enter", "Connect (terminal)"),
     ("Ctrl+] q", "Disconnect terminal"),
     ("Ctrl+] ?", "Help"),
+    ("A", "Add SSH connection"),
     ("n", "New collection (Tab: parent)"),
     ("a / d", "Move / remove host in collection"),
     ("b", "Edit host note"),
@@ -148,6 +161,7 @@ pub const CLICK_TRANSFER_UP: u16 = 35;
 pub const CLICK_TRANSFER_APPLY_PATH: u16 = 36;
 pub const CLICK_BTN_NOTE: u16 = 37;
 pub const CLICK_DIALOG_PARENT: u16 = 38;
+pub const CLICK_BTN_ADD_HOST: u16 = 39;
 
 pub const BTN_CONNECT: &str = "[Connect]";
 pub const BTN_DISCONNECT: &str = "[Disconnect]";
@@ -158,6 +172,7 @@ pub const BTN_RELOAD: &str = "[Reload]";
 pub const BTN_FILTER: &str = "[Filter]";
 pub const BTN_COPY: &str = "[Copy]";
 pub const BTN_NEW_COLLECTION: &str = "[+ Collection]";
+pub const BTN_ADD_HOST: &str = "[+ Host]";
 pub const BTN_RENAME_COLLECTION: &str = "[Rename]";
 pub const BTN_DELETE_COLLECTION: &str = "[Delete]";
 pub const BTN_ADD_TO_COLLECTION: &str = "[Move]";
@@ -192,6 +207,7 @@ pub const DEFAULT_FORWARD_LOCAL_PORT: &str = "8080";
 pub const DEFAULT_FORWARD_REMOTE_HOST: &str = "127.0.0.1";
 pub const DEFAULT_FORWARD_REMOTE_PORT: &str = "80";
 pub const CMD_SSH: &str = "ssh";
+pub const CMD_SSH_ADD: &str = "sshadd";
 pub const CMD_SSH_RELOAD: &str = "sshreload";
 pub const CMD_SSH_CMD: &str = "sshcmd";
 pub const CMD_SSH_FORWARD: &str = "sshforward";
@@ -387,14 +403,25 @@ pub const PANEL_COLLECTION_CREATE_TITLE: &str = " New collection ";
 pub const PANEL_COLLECTION_RENAME_TITLE: &str = " Rename collection ";
 pub const PANEL_COLLECTION_PICK_TITLE: &str = " Move host to collection ";
 pub const PANEL_HOST_NOTE_TITLE: &str = " Host note ";
+pub const PANEL_HOST_ADD_TITLE: &str = " Add SSH connection ";
 pub const LABEL_DIALOG_COLLECTION_HINT: &str = "Tab: parent  Enter: save  Esc: cancel";
 pub const LABEL_DIALOG_COLLECTION_PICK_HINT: &str = "j/k: select  Enter: move  Esc: cancel";
 pub const LABEL_DIALOG_HOST_NOTE_HINT: &str = "Enter: save  Esc: cancel";
+pub const LABEL_DIALOG_HOST_ADD_HINT: &str = "Tab: next field  Enter: save  Esc: cancel";
 pub const LABEL_COLLECTION_DIALOG_FIELD: &str = "Name";
 pub const LABEL_PARENT_FIELD: &str = "Parent";
 pub const LABEL_PARENT_NONE: &str = "None";
 pub const LABEL_HOST_NOTE_FIELD: &str = "Note";
 pub const LABEL_PARENT_SEPARATOR: &str = " ⇄ ";
+
+pub const HOST_FORM_LABELS: [&str; 5] = ["Name", "Host", "User", "Port", "Identity file"];
+pub const DIALOG_HOST_FIELD_ALIAS: u8 = 0;
+pub const DIALOG_HOST_FIELD_HOSTNAME: u8 = 1;
+pub const DIALOG_HOST_FIELD_USER: u8 = 2;
+pub const DIALOG_HOST_FIELD_PORT: u8 = 3;
+pub const DIALOG_HOST_FIELD_IDENTITY: u8 = 4;
+pub const DIALOG_HOST_FIELD_COUNT: u8 = 5;
+pub const DIALOG_HOST_ADD_HEIGHT: u16 = 12;
 
 pub const MSG_COLLECTION_CREATED: &str = "Collection created: ";
 pub const MSG_COLLECTION_RENAMED: &str = "Collection renamed: ";
@@ -418,6 +445,7 @@ pub const MSG_COLLECTION_HOST_ADDED_ALREADY: &str = "Host is already in this col
 pub const MSG_COLLECTION_HOST_NOT_FOUND: &str = "Host alias not found in ~/.ssh/config";
 
 pub const KEY_NEW_COLLECTION: char = 'n';
+pub const KEY_ADD_HOST: char = 'A';
 pub const KEY_ADD_TO_COLLECTION: char = 'a';
 pub const KEY_HOST_NOTE: char = 'b';
 pub const KEY_HELP: char = '?';

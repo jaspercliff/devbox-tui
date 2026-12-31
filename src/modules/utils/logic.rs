@@ -56,6 +56,7 @@ impl UtilsModule {
             port_processes: Vec::new(),
             port_table_state: TableState::default(),
             port_confirm: None,
+            external_edit: None,
             pending_g: false,
             pending_ctrl_w: false,
             space_pending: false,

@@ -4,9 +4,11 @@ use chrono::Datelike;
 use ratatui::widgets::ListState;
 use tui_textarea::TextArea;
 
+use crate::external_edit::ExternalEdit;
+
 use super::client::{
-    GhContributionCalendar, GhError, GhIssue, GhIssueDetail, GhPr, GhPrDetail, GhRepo, GhRun,
-    GhRunDetail, IssueFilter, PullFilter,
+    GhContributionCalendar, GhError, GhIssue, GhIssueDetail, GhPr, GhPrDetail, GhRepo,
+    GhRepoOverview, GhRun, GhRunDetail, IssueFilter, PullFilter,
 };
 use super::constants::*;
 
@@ -133,8 +135,54 @@ pub enum GitHubInput {
     },
 }
 
+/// Multi-line text area of the active input modal that can be handed off to
+/// the external editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitHubEditTarget {
+    CommentBody,
+    IssueBody,
+}
+
+impl GitHubEditTarget {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::CommentBody => EDIT_FILE_COMMENT_BODY,
+            Self::IssueBody => EDIT_FILE_ISSUE_BODY,
+        }
+    }
+
+    pub fn updated_message(self) -> &'static str {
+        match self {
+            Self::CommentBody => MSG_COMMENT_UPDATED,
+            Self::IssueBody => MSG_ISSUE_BODY_UPDATED,
+        }
+    }
+}
+
+pub struct GitHubExternalEdit {
+    pub target: GitHubEditTarget,
+    pub edit: ExternalEdit,
+}
+
+impl GitHubExternalEdit {
+    pub fn new(target: GitHubEditTarget, edit: ExternalEdit) -> Self {
+        Self { target, edit }
+    }
+}
+
 fn text_area(placeholder: &str) -> TextArea<'static> {
-    let mut area = TextArea::default();
+    text_area_with(placeholder, "")
+}
+
+/// Build a text area prefilled with `content` (empty content keeps one empty
+/// line so the placeholder stays visible).
+pub(super) fn text_area_with(placeholder: &str, content: &str) -> TextArea<'static> {
+    let lines: Vec<String> = if content.is_empty() {
+        vec![String::new()]
+    } else {
+        content.split('\n').map(str::to_string).collect()
+    };
+    let mut area = TextArea::new(lines);
     area.set_placeholder_text(placeholder);
     area
 }
@@ -241,6 +289,8 @@ pub struct GitHubModule {
 
     pub confirm: Option<GitHubConfirm>,
     pub input: Option<GitHubInput>,
+    /// Draft currently open in the external editor, if any.
+    pub external_edit: Option<GitHubExternalEdit>,
     pub error_modal: Option<GitHubErrorModal>,
     pub log_viewer: Option<GitHubLogViewer>,
 
@@ -251,6 +301,11 @@ pub struct GitHubModule {
     pub contrib_error: Option<String>,
     pub contrib_seq: u64,
     pub contrib_selected: Option<String>,
+
+    pub overview: Option<GhRepoOverview>,
+    pub overview_loading: bool,
+    pub overview_error: Option<String>,
+    pub overview_seq: u64,
 
     pub pending: usize,
     pub spinner_frame: usize,
@@ -298,6 +353,7 @@ impl GitHubModule {
             detail_max_scroll: 0,
             confirm: None,
             input: None,
+            external_edit: None,
             error_modal: None,
             log_viewer: None,
             contrib_year: current_year,
@@ -307,6 +363,10 @@ impl GitHubModule {
             contrib_error: None,
             contrib_seq: 0,
             contrib_selected: None,
+            overview: None,
+            overview_loading: false,
+            overview_error: None,
+            overview_seq: 0,
             pending: 0,
             spinner_frame: 0,
             pending_g: false,

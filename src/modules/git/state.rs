@@ -1,6 +1,8 @@
 use ratatui::{layout::Rect, text::Line, widgets::ListState};
 use tokio::sync::mpsc;
 
+use crate::external_edit::ExternalEdit;
+
 use crate::{
     action::{Action, GitAction},
     modules::git::{
@@ -13,8 +15,8 @@ use crate::{
             load_stash_files, remote_for_branch, remote_protocol_label, stash_show,
         },
         compare::{
-            BranchRow, CompareRow, CompareRowKind, ConflictSides, FileRow, build_branch_rows,
-            build_status_file_rows, parse_compare_rows, row_for_file,
+            AppliedSides, BranchRow, CompareRow, CompareRowKind, ConflictSides, FileRow,
+            build_branch_rows, build_status_file_rows, parse_compare_rows, row_for_file,
         },
         constants::*,
         graph::GraphRow,
@@ -102,6 +104,97 @@ impl GitSubTab {
     }
 }
 
+/// Focused column of the three-pane merge conflict view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConflictPane {
+    #[default]
+    Ours,
+    Result,
+    Theirs,
+}
+
+impl ConflictPane {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Ours => Self::Result,
+            Self::Result => Self::Theirs,
+            Self::Theirs => Self::Ours,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Ours => Self::Theirs,
+            Self::Result => Self::Ours,
+            Self::Theirs => Self::Result,
+        }
+    }
+
+    /// Column index in the rendered three-pane layout (Ours / Result / Theirs).
+    pub fn index(self) -> usize {
+        match self {
+            Self::Ours => 0,
+            Self::Result => 1,
+            Self::Theirs => 2,
+        }
+    }
+
+    /// Inverse of [`Self::index`] for click payloads.
+    pub fn from_index(index: u16) -> Option<Self> {
+        match index {
+            0 => Some(Self::Ours),
+            1 => Some(Self::Result),
+            2 => Some(Self::Theirs),
+            _ => None,
+        }
+    }
+
+    /// Display label used in titles and notifications.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ours => CMP_TITLE_OURS,
+            Self::Result => CMP_TITLE_RESULT,
+            Self::Theirs => CMP_TITLE_THEIRS,
+        }
+    }
+
+    /// Modal title when editing this pane's full text (`e`).
+    pub fn edit_title(self) -> &'static str {
+        match self {
+            Self::Ours => TITLE_CONFLICT_EDIT_OURS,
+            Self::Result => TITLE_CONFLICT_EDIT_RESULT,
+            Self::Theirs => TITLE_CONFLICT_EDIT_THEIRS,
+        }
+    }
+}
+
+/// Snapshot restored by `u` in the conflict view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictUndoState {
+    pub ours: Vec<String>,
+    pub result: Vec<String>,
+    pub theirs: Vec<String>,
+    pub hunk: usize,
+    pub ours_dirty: bool,
+    pub theirs_dirty: bool,
+    pub resolved: Vec<ResolvedConflictHunk>,
+}
+
+/// A conflict hunk already resolved in the Final Result. Kept so its `→` / `←`
+/// arrows stay visible and the user can toggle either side (including merging
+/// both sides) without undoing first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedConflictHunk {
+    /// Line index where the resolved replacement starts in `result`.
+    pub start: usize,
+    /// Number of lines the resolved replacement occupies.
+    pub line_count: usize,
+    /// Sides currently merged into the result, in apply order.
+    pub applied: AppliedSides,
+    /// Original conflict block (`<<<<<<<` .. `>>>>>>>`) before resolution.
+    pub original: Vec<String>,
+}
+
 /// Display mode of the merged Log view. Graph is the default mirroring
 /// IDEA's commit history view; `v` still toggles to the compact flat list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -164,6 +257,9 @@ pub(crate) mod click_kind {
     pub const COMMIT_FILE: u16 = 14; // a = changed-file row index in Log detail
     pub const COMMIT_BOX: u16 = 15; // inline commit message box (Files view)
     pub const STASH_FILE: u16 = 16; // changed-file row in the Stash detail pane
+    pub const CONFLICT_LINE: u16 = 17; // a = pane index (0 ours, 1 result, 2 theirs), b = line row
+    pub const CONFLICT_APPLY: u16 = 18; // a = hunk index, b = side (0 ours arrow, 1 theirs arrow)
+    pub const CONFLICT_APPLY_RESOLVED: u16 = 19; // a = resolved hunk index, b = side (0 ours, 1 theirs)
 }
 
 /// What the Files detail pane currently displays.
@@ -303,9 +399,11 @@ pub enum GitInputMode {
         text: String,
         scroll: usize,
     },
-    /// Direct full-Result text editor for conflict resolution (Ctrl+S saves).
+    /// Full-text editor for one pane of the three-pane conflict view
+    /// (Ctrl+S saves the edited pane).
     ConflictEdit {
         path: String,
+        pane: ConflictPane,
         buffer: String,
     },
 }
@@ -325,6 +423,9 @@ pub struct CompareRenderCache {
     pub panes: Vec<RenderedComparePane>,
     pub page: Option<usize>,
     pub page_size: u16,
+    /// Whether the cached conflict panes were rendered with detail-focus
+    /// highlight (cursor / visual selection baked into the cached lines).
+    pub conflict_highlight: bool,
 }
 
 /// Session-relevant Git state beyond the active tab and focus.
@@ -342,6 +443,44 @@ pub struct GitSessionSnapshot {
     pub detail_page: usize,
 }
 
+/// Multi-line draft in Git that can be handed off to the external editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitEditTarget {
+    /// Inline `Commit Message` box in the Files view.
+    CommitMessage,
+    /// Centered commit prompt (`c`).
+    CommitPrompt,
+    /// Full-text editor of one conflict pane (`e` in the conflict view).
+    ConflictEdit,
+}
+
+impl GitEditTarget {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::ConflictEdit => EDIT_FILE_CONFLICT_PANE,
+            Self::CommitMessage | Self::CommitPrompt => EDIT_FILE_COMMIT_MESSAGE,
+        }
+    }
+
+    pub fn updated_message(self) -> &'static str {
+        match self {
+            Self::ConflictEdit => MSG_CONFLICT_EDITOR_UPDATED,
+            Self::CommitMessage | Self::CommitPrompt => MSG_COMMIT_EDITOR_UPDATED,
+        }
+    }
+}
+
+pub struct GitExternalEdit {
+    pub target: GitEditTarget,
+    pub edit: ExternalEdit,
+}
+
+impl GitExternalEdit {
+    pub fn new(target: GitEditTarget, edit: ExternalEdit) -> Self {
+        Self { target, edit }
+    }
+}
+
 pub struct GitModule {
     pub is_repo: bool,
     pub repo_error: Option<String>,
@@ -357,6 +496,8 @@ pub struct GitModule {
     pub log_mode: GitLogMode,
     pub focus: GitFocus,
     pub input_mode: GitInputMode,
+    /// Draft currently open in the external editor, if any.
+    pub external_edit: Option<GitExternalEdit>,
     pub file_view: GitFileView,
 
     pub files: Vec<GitStatusItem>,
@@ -492,6 +633,19 @@ pub struct GitModule {
 
     /// Selected conflict hunk inside `conflict_sides.result`.
     pub conflict_hunk: usize,
+    /// Focused pane of the three-pane merge conflict view.
+    pub conflict_pane: ConflictPane,
+    /// Cursor row inside the focused conflict pane (0-based).
+    pub conflict_cursor: usize,
+    /// Whether Ours / Theirs was edited in the conflict editor; a background
+    /// refresh must not overwrite user edits on that side.
+    pub conflict_ours_dirty: bool,
+    pub conflict_theirs_dirty: bool,
+    /// Undo stack for conflict resolutions (`u`).
+    pub conflict_undo: Vec<ConflictUndoState>,
+    /// Conflict hunks already resolved, kept so their side arrows stay
+    /// clickable for switching sides in place.
+    pub conflict_resolved: Vec<ResolvedConflictHunk>,
     /// Set when an operation stopped on conflicts; the next snapshot opens the
     /// first conflicted file in the three-pane merge view.
     pub(crate) pending_conflict_merge: bool,
@@ -525,6 +679,7 @@ impl GitModule {
             log_mode: GitLogMode::Graph,
             focus: GitFocus::List,
             input_mode: GitInputMode::Normal,
+            external_edit: None,
             file_view: GitFileView::Diff,
             files: Vec::new(),
             file_state: ListState::default(),
@@ -600,6 +755,12 @@ impl GitModule {
             stash_files_index: None,
             stash_include_untracked: false,
             conflict_hunk: 0,
+            conflict_pane: ConflictPane::Ours,
+            conflict_cursor: 0,
+            conflict_ours_dirty: false,
+            conflict_theirs_dirty: false,
+            conflict_undo: Vec::new(),
+            conflict_resolved: Vec::new(),
             pending_conflict_merge: false,
             repo_statuses: Vec::new(),
             remote_busy: None,
@@ -737,7 +898,7 @@ impl GitModule {
 
     pub(crate) fn apply_conflict_sides(&mut self, sides: ConflictSides) {
         self.conflict_sides = Some(sides);
-        self.conflict_hunk = 0;
+        self.reset_conflict_state();
         self.detail_scroll = 0;
         self.detail_horizontal_scroll = 0;
         self.detail_page = 0;
@@ -745,11 +906,207 @@ impl GitModule {
         self.recalc_detail_pages();
     }
 
-    pub(crate) fn clear_conflict_sides(&mut self) {
-        self.conflict_sides = None;
-        self.conflict_hunk = 0;
+    /// Refresh the Ours / Theirs sides of the conflict view while keeping the
+    /// Final Result edits (and undo history) the user already made. Used when
+    /// a reload arrives for the conflict view that is currently on screen.
+    pub(crate) fn refresh_conflict_sides(&mut self, sides: ConflictSides) {
+        if let Some(current) = &mut self.conflict_sides {
+            if !self.conflict_ours_dirty {
+                current.ours = sides.ours;
+            }
+            if !self.conflict_theirs_dirty {
+                current.theirs = sides.theirs;
+            }
+        } else {
+            self.apply_conflict_sides(sides);
+            return;
+        }
+        self.clamp_conflict_cursor();
         self.invalidate_compare_cache();
         self.recalc_detail_pages();
+        self.scroll_conflict_cursor_into_view();
+    }
+
+    /// Whether the conflict view currently on screen belongs to `path`.
+    pub fn conflict_view_for(&self, path: &str) -> bool {
+        self.conflict_sides
+            .as_ref()
+            .is_some_and(|sides| sides.path == path)
+    }
+
+    pub(crate) fn clear_conflict_sides(&mut self) {
+        self.conflict_sides = None;
+        self.reset_conflict_state();
+        self.invalidate_compare_cache();
+        self.recalc_detail_pages();
+    }
+
+    pub(crate) fn reset_conflict_state(&mut self) {
+        self.conflict_hunk = 0;
+        self.conflict_pane = ConflictPane::Ours;
+        self.conflict_cursor = 0;
+        self.conflict_ours_dirty = false;
+        self.conflict_theirs_dirty = false;
+        self.conflict_undo.clear();
+        self.conflict_resolved.clear();
+    }
+
+    /// Number of rows in the currently focused conflict pane.
+    pub fn conflict_pane_len(&self) -> usize {
+        let Some(sides) = &self.conflict_sides else {
+            return 0;
+        };
+        match self.conflict_pane {
+            ConflictPane::Ours => sides.ours.len(),
+            ConflictPane::Result => sides.result.len(),
+            ConflictPane::Theirs => sides.theirs.len(),
+        }
+    }
+
+    pub fn clamp_conflict_cursor(&mut self) {
+        let len = self.conflict_pane_len();
+        self.conflict_cursor = if len == 0 {
+            0
+        } else {
+            self.conflict_cursor.min(len - 1)
+        };
+    }
+
+    /// Keep the conflict cursor inside the visible viewport, switching pages
+    /// when pagination is active.
+    pub fn scroll_conflict_cursor_into_view(&mut self) {
+        let viewport = self.detail_viewport_rows as usize;
+        if viewport == 0 {
+            return;
+        }
+        if self.detail_pages > 1 && self.detail_page_size > 0 {
+            let page_size = self.detail_page_size as usize;
+            let page = (self.conflict_cursor / page_size).min(self.detail_pages.saturating_sub(1));
+            if page != self.detail_page {
+                self.detail_page = page;
+                self.detail_scroll = 0;
+                self.invalidate_compare_cache();
+            }
+            let local = self
+                .conflict_cursor
+                .saturating_sub(self.detail_page * page_size);
+            let scroll = self.detail_scroll as usize;
+            if local < scroll {
+                self.detail_scroll = local as u16;
+            } else if local >= scroll + viewport {
+                self.detail_scroll = (local + 1 - viewport) as u16;
+            }
+        } else {
+            let scroll = self.detail_scroll as usize;
+            if self.conflict_cursor < scroll {
+                self.detail_scroll = self.conflict_cursor as u16;
+            } else if self.conflict_cursor >= scroll + viewport {
+                self.detail_scroll = (self.conflict_cursor + 1 - viewport) as u16;
+            }
+        }
+        self.clamp_detail_scrolls();
+    }
+
+    pub fn move_conflict_cursor(&mut self, delta: isize) {
+        let len = self.conflict_pane_len();
+        if len == 0 {
+            self.conflict_cursor = 0;
+            return;
+        }
+        let next = (self.conflict_cursor as isize)
+            .saturating_add(delta)
+            .clamp(0, len as isize - 1) as usize;
+        if next == self.conflict_cursor {
+            return;
+        }
+        self.conflict_cursor = next;
+        self.scroll_conflict_cursor_into_view();
+        self.invalidate_compare_cache();
+    }
+
+    /// Select a pane and line row from a mouse click in the conflict view.
+    /// Focusing the Result pane also selects the conflict hunk under the
+    /// cursor so `h` / `l` / `b` act on the hunk the user clicked.
+    pub fn select_conflict_row(&mut self, pane: ConflictPane, row: usize) {
+        if self.conflict_sides.is_none() {
+            return;
+        }
+        self.focus = GitFocus::Detail;
+        self.conflict_pane = pane;
+        self.conflict_cursor = row;
+        self.clamp_conflict_cursor();
+        if pane == ConflictPane::Result {
+            let target = self.conflict_sides.as_ref().and_then(|sides| {
+                let hunks = super::compare::parse_conflict_hunks(&sides.result);
+                hunks.iter().position(|hunk| {
+                    self.conflict_cursor >= hunk.start && self.conflict_cursor <= hunk.end
+                })
+            });
+            if let Some(index) = target {
+                self.conflict_hunk = index;
+            }
+        }
+        self.invalidate_compare_cache();
+    }
+
+    pub fn cycle_conflict_pane(&mut self, forward: bool) {
+        self.conflict_pane = if forward {
+            self.conflict_pane.next()
+        } else {
+            self.conflict_pane.prev()
+        };
+        self.clamp_conflict_cursor();
+        if self.conflict_pane == ConflictPane::Result
+            && let Some(sides) = &self.conflict_sides
+        {
+            let hunks = super::compare::parse_conflict_hunks(&sides.result);
+            if let Some(hunk) = hunks.get(self.conflict_hunk) {
+                self.conflict_cursor = hunk.start;
+            }
+        }
+        self.scroll_conflict_cursor_into_view();
+        self.invalidate_compare_cache();
+    }
+
+    pub fn push_conflict_undo(&mut self) {
+        let Some(sides) = &self.conflict_sides else {
+            return;
+        };
+        self.conflict_undo.push(ConflictUndoState {
+            ours: sides.ours.clone(),
+            result: sides.result.clone(),
+            theirs: sides.theirs.clone(),
+            hunk: self.conflict_hunk,
+            ours_dirty: self.conflict_ours_dirty,
+            theirs_dirty: self.conflict_theirs_dirty,
+            resolved: self.conflict_resolved.clone(),
+        });
+        if self.conflict_undo.len() > CONFLICT_UNDO_LIMIT {
+            self.conflict_undo.remove(0);
+        }
+    }
+
+    /// Restore the latest undo snapshot. Returns `false` when nothing is
+    /// recorded.
+    pub fn undo_conflict(&mut self) -> bool {
+        let Some(state) = self.conflict_undo.pop() else {
+            return false;
+        };
+        let Some(sides) = &mut self.conflict_sides else {
+            return false;
+        };
+        sides.ours = state.ours;
+        sides.result = state.result;
+        sides.theirs = state.theirs;
+        self.conflict_hunk = state.hunk;
+        self.conflict_ours_dirty = state.ours_dirty;
+        self.conflict_theirs_dirty = state.theirs_dirty;
+        self.conflict_resolved = state.resolved;
+        self.clamp_conflict_cursor();
+        self.invalidate_compare_cache();
+        self.recalc_detail_pages();
+        self.scroll_conflict_cursor_into_view();
+        true
     }
 
     /// Rebuild the visible Files rows after a snapshot/grouping/collapse change.
@@ -1230,10 +1587,20 @@ impl GitModule {
     }
 
     pub(crate) fn load_selected_detail(&mut self, tx: &mpsc::UnboundedSender<Action>) {
-        self.detail_scroll = 0;
-        self.detail_horizontal_scroll = 0;
-        self.detail_page = 0;
-        self.clear_conflict_sides();
+        // Reloading the conflict view that is already on screen (snapshot
+        // refresh, `:refresh`, `r`) must not drop the user's in-progress Final
+        // Result edits or flip the pane to the plain diff comparison.
+        let keep_conflict = self.sub_tab == GitSubTab::Files
+            && self
+                .selected_file()
+                .filter(|item| item.is_conflicted())
+                .is_some_and(|item| self.conflict_view_for(&item.path));
+        if !keep_conflict {
+            self.detail_scroll = 0;
+            self.detail_horizontal_scroll = 0;
+            self.detail_page = 0;
+            self.clear_conflict_sides();
+        }
         match self.sub_tab {
             GitSubTab::Files => {
                 let Some(item) = self.selected_file() else {

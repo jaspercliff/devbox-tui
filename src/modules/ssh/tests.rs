@@ -7,8 +7,8 @@ use crate::modules::Module;
 use super::client;
 use super::constants::*;
 use super::state::{
-    SshDialog, SshFocus, SshHost, SshHostSource, SshModule, SshOutput, TransferDirection,
-    TransferEntry, TransferSide, click_kind,
+    ManualHost, ManualHostStore, SshDialog, SshFocus, SshHost, SshHostSource, SshModule, SshOutput,
+    TransferDirection, TransferEntry, TransferSide, click_kind,
 };
 use super::transfer;
 
@@ -1530,4 +1530,181 @@ fn merged_panel_splits_ssh_config_and_manual_hosts() {
     click_at(&mut module, manual_x, manual_y, false, &tx);
     assert_eq!(module.hosts_state.selected(), Some(2));
     assert_eq!(module.focus, SshFocus::Hosts);
+}
+
+#[test]
+fn manual_host_validation_rules() {
+    assert_eq!(client::validate_username("  ").unwrap(), None);
+    assert_eq!(
+        client::validate_username(" alice ").unwrap(),
+        Some("alice".to_string())
+    );
+    assert_eq!(client::validate_identity_file("").unwrap(), None);
+    assert_eq!(
+        client::validate_identity_file(" ~/.ssh/id_ed25519 ").unwrap(),
+        Some("~/.ssh/id_ed25519".to_string())
+    );
+    let too_long_user = "a".repeat(MAX_USERNAME_LEN + 1);
+    for bad in [
+        "-oProxyCommand=id",
+        "a b",
+        "user@host",
+        "a;b",
+        too_long_user.as_str(),
+    ] {
+        assert!(client::validate_username(bad).is_err(), "reject {bad:?}");
+    }
+    for bad in ["-i", "a\nb"] {
+        assert!(
+            client::validate_identity_file(bad).is_err(),
+            "reject {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn manual_host_builds_explicit_ssh_spec() {
+    let host = ManualHost {
+        alias: "mybox".to_string(),
+        hostname: "10.0.0.5".to_string(),
+        user: Some("alice".to_string()),
+        port: Some(2222),
+        identity_file: Some("/tmp/id_ed25519".to_string()),
+    };
+    let (options, destination) = client::build_manual_spec(&host);
+    assert_eq!(destination, "10.0.0.5");
+    assert_eq!(
+        options,
+        vec![
+            SSH_FLAG_PORT,
+            "2222",
+            SSH_FLAG_LOGIN,
+            "alice",
+            SSH_FLAG_IDENTITY,
+            "/tmp/id_ed25519",
+        ]
+    );
+    let ssh_host = host.to_ssh_host();
+    assert_eq!(ssh_host.display_target(), "alice@10.0.0.5:2222");
+    assert_eq!(
+        ssh_host.command_preview(),
+        "ssh -p 2222 -l alice -i /tmp/id_ed25519 10.0.0.5"
+    );
+
+    let minimal = ManualHost {
+        alias: "simple".to_string(),
+        hostname: "simple".to_string(),
+        ..ManualHost::default()
+    };
+    let (options, destination) = client::build_manual_spec(&minimal);
+    assert!(options.is_empty());
+    assert_eq!(destination, "simple");
+    assert_eq!(minimal.to_ssh_host().command_preview(), "ssh simple");
+}
+
+#[test]
+fn manual_hosts_roundtrip_and_drop_invalid_entries() {
+    let dir = std::env::temp_dir().join(format!("xdeck_ssh_manual_hosts_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(MANUAL_HOSTS_FILE);
+
+    let hosts = vec![ManualHost {
+        alias: "prod-box".to_string(),
+        hostname: "10.1.2.3".to_string(),
+        user: Some("alice".to_string()),
+        port: Some(2222),
+        identity_file: Some("~/.ssh/id_ed25519".to_string()),
+    }];
+    client::save_manual_hosts_to(&path, &hosts).unwrap();
+    assert_eq!(client::load_manual_hosts_from(&path), hosts);
+
+    let invalid_store = ManualHostStore {
+        hosts: vec![
+            ManualHost {
+                alias: "-bad".to_string(),
+                hostname: "10.0.0.1".to_string(),
+                ..ManualHost::default()
+            },
+            ManualHost {
+                alias: "good".to_string(),
+                hostname: "10.0.0.2".to_string(),
+                ..ManualHost::default()
+            },
+            ManualHost {
+                alias: "good".to_string(),
+                hostname: "10.0.0.3".to_string(),
+                ..ManualHost::default()
+            },
+        ],
+    };
+    std::fs::write(&path, serde_json::to_string_pretty(&invalid_store).unwrap()).unwrap();
+    let loaded = client::load_manual_hosts_from(&path);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].alias, "good");
+    assert_eq!(loaded[0].hostname, "10.0.0.2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn host_add_dialog_edits_fields_and_rejects_invalid_submit() {
+    let mut module = SshModule::new();
+    module.hosts.clear();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    module.handle_key(key(KeyCode::Char(KEY_ADD_HOST)), &tx);
+    assert!(matches!(
+        module.dialog,
+        SshDialog::HostAdd { ref field, .. } if *field == DIALOG_HOST_FIELD_ALIAS
+    ));
+    module.handle_key(key(KeyCode::Enter), &tx);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::Notify { is_error: true, .. })
+    ));
+    assert!(matches!(module.dialog, SshDialog::HostAdd { .. }));
+
+    for c in "box".chars() {
+        module.handle_key(key(KeyCode::Char(c)), &tx);
+    }
+    module.handle_key(key(KeyCode::Tab), &tx);
+    for c in "10.0.0.5".chars() {
+        module.handle_key(key(KeyCode::Char(c)), &tx);
+    }
+    module.handle_key(key(KeyCode::Tab), &tx);
+    for c in "alice".chars() {
+        module.handle_key(key(KeyCode::Char(c)), &tx);
+    }
+    module.handle_key(key(KeyCode::Tab), &tx);
+    for c in "22x2".chars() {
+        module.handle_key(key(KeyCode::Char(c)), &tx);
+    }
+    module.handle_key(key(KeyCode::Tab), &tx);
+    module.handle_key(key(KeyCode::Tab), &tx);
+    assert!(matches!(
+        module.dialog,
+        SshDialog::HostAdd { ref field, .. } if *field == DIALOG_HOST_FIELD_ALIAS
+    ));
+
+    module.handle_key(key(KeyCode::BackTab), &tx);
+    if let SshDialog::HostAdd {
+        alias,
+        hostname,
+        user,
+        port,
+        ..
+    } = &module.dialog
+    {
+        assert_eq!(alias, "box");
+        assert_eq!(hostname, "10.0.0.5");
+        assert_eq!(user, "alice");
+        assert_eq!(port, "222");
+    } else {
+        panic!("host add dialog should stay open");
+    }
+
+    module.handle_key(key(KeyCode::Esc), &tx);
+    assert!(matches!(module.dialog, SshDialog::None));
+    assert!(module.handle_command(CMD_SSH_ADD, &tx));
+    assert!(matches!(module.dialog, SshDialog::HostAdd { .. }));
 }

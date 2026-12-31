@@ -6,13 +6,14 @@ use ratatui::{Frame, layout::Rect};
 use tokio::sync::mpsc;
 
 use super::client::{
-    self, GhContributionCalendar, GhError, GhIssue, GhIssueDetail, GhPr, GhPrDetail, GhRepo, GhRun,
-    GhRunDetail, MergeMethod,
+    self, GhContributionCalendar, GhError, GhIssue, GhIssueDetail, GhPr, GhPrDetail, GhRepo,
+    GhRepoOverview, GhRun, GhRunDetail, MergeMethod,
 };
 use super::constants::*;
 use super::state::*;
 use super::ui;
 use crate::action::{Action, GitAction, GitHubAction};
+use crate::external_edit::ExternalEdit;
 use crate::modules::Module;
 use crate::modules::utils::tools::copy_to_clipboard;
 use crate::theme::VimMode;
@@ -68,6 +69,10 @@ impl GitHubModule {
         self.contrib_error = None;
         self.contributions = None;
         self.contrib_selected = None;
+        self.overview_seq = self.overview_seq.wrapping_add(1);
+        self.overview_loading = false;
+        self.overview_error = None;
+        self.overview = None;
     }
 
     fn enter_fatal(&mut self, err: GhError) {
@@ -88,6 +93,10 @@ impl GitHubModule {
         self.contrib_error = None;
         self.contributions = None;
         self.contrib_selected = None;
+        self.overview_seq = self.overview_seq.wrapping_add(1);
+        self.overview_loading = false;
+        self.overview_error = None;
+        self.overview = None;
         self.pulls.clear();
         self.issues.clear();
         self.runs.clear();
@@ -121,6 +130,7 @@ impl GitHubModule {
         }
         if self.sub_tab == GitHubTab::Summary {
             self.reload_contributions(tx, false);
+            self.reload_overview(tx, false);
             return;
         }
         self.list_seq = self.list_seq.wrapping_add(1);
@@ -221,6 +231,52 @@ impl GitHubModule {
                 self.contributions = None;
                 self.contrib_selected = None;
                 self.contrib_error = Some(err.message());
+            }
+        }
+    }
+
+    fn reload_overview(&mut self, tx: &mpsc::UnboundedSender<Action>, force: bool) {
+        let Some(repo_name) = self.repo.as_ref().map(|repo| repo.name_with_owner.clone()) else {
+            return;
+        };
+        if !force
+            && !self.overview_loading
+            && self.overview_error.is_none()
+            && self.overview.is_some()
+        {
+            return;
+        }
+        self.overview_seq = self.overview_seq.wrapping_add(1);
+        let seq = self.overview_seq;
+        self.overview_loading = true;
+        self.overview_error = None;
+        self.overview = None;
+        self.pending += 1;
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let result = client::load_repo_overview(&repo_name).await;
+            let _ = tx.send(Action::GitHub(GitHubAction::RepoOverviewLoaded {
+                seq,
+                result,
+            }));
+        });
+    }
+
+    fn on_overview_loaded(&mut self, seq: u64, result: Result<GhRepoOverview, GhError>) {
+        self.pending = self.pending.saturating_sub(1);
+        if seq != self.overview_seq {
+            return;
+        }
+        self.overview_loading = false;
+        match result {
+            Ok(overview) => {
+                self.overview_error = None;
+                self.overview = Some(overview);
+            }
+            Err(err) if err.is_environment_error() => self.enter_fatal(err),
+            Err(err) => {
+                self.overview = None;
+                self.overview_error = Some(err.message());
             }
         }
     }
@@ -560,6 +616,9 @@ impl GitHubModule {
                     let _ = tx.send(Action::Git(GitAction::RefreshRequested));
                 }
                 if refresh && self.repo.is_some() {
+                    // Repository counts / last merge may have changed.
+                    self.overview = None;
+                    self.overview_error = None;
                     self.reload_list(tx);
                 }
             }
@@ -589,6 +648,9 @@ impl GitHubModule {
             }
             GitHubAction::ContributionsLoaded { seq, year, result } => {
                 self.on_contributions_loaded(*seq, *year, result.clone());
+            }
+            GitHubAction::RepoOverviewLoaded { seq, result } => {
+                self.on_overview_loaded(*seq, result.clone());
             }
             GitHubAction::PullDetailLoaded {
                 seq,
@@ -739,6 +801,7 @@ impl GitHubModule {
         }
         if self.sub_tab == GitHubTab::Summary {
             self.reload_contributions(tx, true);
+            self.reload_overview(tx, true);
         } else {
             self.reload_list(tx);
         }
@@ -854,7 +917,10 @@ impl GitHubModule {
             KeyCode::Char('Y') => self.step_contrib_year(false, tx),
             KeyCode::Char('g') => self.pending_g = true,
             KeyCode::Char('G') => self.jump_contrib_selection(true),
-            KeyCode::Char('r') => self.reload_contributions(tx, true),
+            KeyCode::Char('r') => {
+                self.reload_contributions(tx, true);
+                self.reload_overview(tx, true);
+            }
             _ => {}
         }
     }
@@ -1077,6 +1143,9 @@ impl GitHubModule {
                 GitHubInput::CommentIssue { number, editor } => {
                     if key.code == KeyCode::Esc {
                         keep_open = false;
+                    } else if ctrl && key.code == KeyCode::Char(KEY_OPEN_EDITOR) {
+                        let body = editor.lines().join("\n");
+                        self.open_body_editor(GitHubEditTarget::CommentBody, &body, tx);
                     } else if ctrl && key.code == KeyCode::Char('s') {
                         let body = editor.lines().join("\n");
                         if body.trim().is_empty() {
@@ -1127,7 +1196,10 @@ impl GitHubModule {
                                 _ => {}
                             },
                             NewIssueField::Body => {
-                                if key.code == KeyCode::Tab {
+                                if ctrl && key.code == KeyCode::Char(KEY_OPEN_EDITOR) {
+                                    let text = body.lines().join("\n");
+                                    self.open_body_editor(GitHubEditTarget::IssueBody, &text, tx);
+                                } else if key.code == KeyCode::Tab {
                                     *focus = NewIssueField::Title;
                                 } else {
                                     body.input(key);
@@ -1139,6 +1211,8 @@ impl GitHubModule {
             }
             if keep_open {
                 self.input = Some(input);
+            } else {
+                self.external_edit = None;
             }
             return true;
         }
@@ -1278,6 +1352,53 @@ impl GitHubModule {
     }
 }
 
+impl GitHubModule {
+    /// Hand a multi-line input body over to the external editor (`Ctrl+E`).
+    fn open_body_editor(
+        &mut self,
+        target: GitHubEditTarget,
+        content: &str,
+        tx: &mpsc::UnboundedSender<Action>,
+    ) {
+        match ExternalEdit::stage(target.file_name(), content) {
+            Ok(edit) => {
+                edit.open(tx);
+                self.external_edit = Some(GitHubExternalEdit::new(target, edit));
+            }
+            Err(err) => notify(tx, err, true),
+        }
+    }
+
+    /// Apply editor writes to the active input modal. Called on every `Tick`.
+    fn poll_external_edit(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        let Some(session) = self.external_edit.as_mut() else {
+            return;
+        };
+        let Some(text) = session.edit.poll() else {
+            return;
+        };
+        let target = session.target;
+        let Some(input) = self.input.as_mut() else {
+            self.external_edit = None;
+            return;
+        };
+        match (target, input) {
+            (GitHubEditTarget::CommentBody, GitHubInput::CommentIssue { editor, .. }) => {
+                *editor = text_area_with(COMMENT_PLACEHOLDER, &text);
+                notify(tx, target.updated_message(), false);
+            }
+            (GitHubEditTarget::IssueBody, GitHubInput::NewIssue { body, .. }) => {
+                *body = text_area_with(NEW_ISSUE_BODY_PLACEHOLDER, &text);
+                notify(tx, target.updated_message(), false);
+            }
+            _ => {
+                // The modal closed or switched target while the editor was open.
+                self.external_edit = None;
+            }
+        }
+    }
+}
+
 impl Module for GitHubModule {
     fn title(&self) -> &'static str {
         MODULE_TITLE
@@ -1408,6 +1529,7 @@ impl Module for GitHubModule {
                 if self.pending > 0 {
                     self.spinner_frame = self.spinner_frame.wrapping_add(1);
                 }
+                self.poll_external_edit(tx);
             }
             Action::SwitchTab(idx) if *idx == super::TAB_INDEX => self.activate(tx),
             Action::GitHub(action) => self.handle_action(action, tx),

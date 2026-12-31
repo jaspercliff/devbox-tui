@@ -119,6 +119,7 @@ pub fn render_ssh(module: &mut SshModule, frame: &mut Frame, area: Rect) {
         SshDialog::CollectionName { .. } => render_collection_name_dialog(module, frame, area),
         SshDialog::CollectionPick { .. } => render_collection_pick_dialog(module, frame, area),
         SshDialog::HostNote { .. } => render_host_note_dialog(module, frame, area),
+        SshDialog::HostAdd { .. } => render_host_add_dialog(module, frame, area),
     }
 }
 
@@ -680,6 +681,7 @@ fn render_action_bar(module: &SshModule, frame: &mut Frame, area: Rect) {
         rows[1],
         &[
             Button::new(BTN_NEW_COLLECTION, click_kind::BTN_NEW_COLLECTION),
+            Button::new(BTN_ADD_HOST, click_kind::BTN_ADD_HOST),
             Button::new(BTN_RENAME_COLLECTION, click_kind::BTN_RENAME_COLLECTION),
             Button::new(BTN_DELETE_COLLECTION, click_kind::BTN_DELETE_COLLECTION),
             Button::new(BTN_ADD_TO_COLLECTION, click_kind::BTN_ADD_TO_COLLECTION),
@@ -849,6 +851,82 @@ fn render_forward_dialog(module: &SshModule, frame: &mut Frame, area: Rect) {
             Button::new(BTN_CANCEL, click_kind::DIALOG_CANCEL),
         ],
         LABEL_DIALOG_FORWARD_HINT,
+    );
+}
+
+fn render_host_add_dialog(module: &SshModule, frame: &mut Frame, area: Rect) {
+    let SshDialog::HostAdd {
+        alias,
+        hostname,
+        user,
+        port,
+        identity_file,
+        field,
+    } = &module.dialog
+    else {
+        return;
+    };
+    let dialog_area = theme::centered_rect(area, DIALOG_WIDTH_PERCENT, DIALOG_HOST_ADD_HEIGHT);
+    frame.render_widget(Clear, dialog_area);
+    click::add(dialog_area, Click::ModalOverlay);
+
+    let block = theme::panel_block(true)
+        .border_type(ratatui::widgets::BorderType::Rounded)
+        .title(Span::styled(PANEL_HOST_ADD_TITLE, panel_title_style(true)));
+    let inner = block.inner(dialog_area);
+    frame.render_widget(block, dialog_area);
+
+    let values = [
+        alias.as_str(),
+        hostname.as_str(),
+        user.as_str(),
+        port.as_str(),
+        identity_file.as_str(),
+    ];
+    let mut lines = Vec::new();
+    for (idx, label) in HOST_FORM_LABELS.iter().enumerate() {
+        let style = if (*field as usize) == idx {
+            Style::default()
+                .fg(theme::cyan())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::fg_muted())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{label}: "), style),
+            Span::styled(
+                format!("{}{DIALOG_CURSOR}", values[idx]),
+                Style::default().fg(theme::fg()),
+            ),
+        ]));
+    }
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(DIALOG_HOST_FIELD_COUNT as u16),
+            Constraint::Length(DIALOG_BUTTON_ROW_HEIGHT),
+        ])
+        .split(inner);
+    frame.render_widget(Paragraph::new(lines), chunks[0]);
+    for idx in 0..chunks[0].height.min(DIALOG_HOST_FIELD_COUNT as u16) {
+        click::add(
+            Rect {
+                x: chunks[0].x,
+                y: chunks[0].y + idx,
+                width: chunks[0].width,
+                height: 1,
+            },
+            Click::Module(click_kind::DIALOG_FIELD, idx, 0),
+        );
+    }
+    render_buttons(
+        frame,
+        chunks[1],
+        &[
+            Button::new(BTN_SAVE, click_kind::DIALOG_CONFIRM),
+            Button::new(BTN_CANCEL, click_kind::DIALOG_CANCEL),
+        ],
+        LABEL_DIALOG_HOST_ADD_HINT,
     );
 }
 

@@ -5,16 +5,11 @@
 //! edits happen in place on the real request file, and response viewing uses a
 //! throwaway temp file.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::SystemTime,
-};
+use std::{fs, path::Path};
 
 use tokio::sync::mpsc;
 
-use crate::action::Action;
+use crate::{action::Action, external_edit::ExternalEdit};
 
 use super::{
     HttpModule,
@@ -23,7 +18,6 @@ use super::{
     oc_yaml::{is_oc_request_file, parse_oc_request_yml},
 };
 
-const TEMP_DIR_TEMPLATE: &str = "xdeck-http-edit-{pid}-{id}";
 const BODY_FILE_PREFIX: &str = "body";
 const DOC_FILE_NAME: &str = "doc.md";
 const RESPONSE_FILE_PREFIX: &str = "response";
@@ -32,9 +26,6 @@ const EXT_JSON: &str = "json";
 const EXT_XML: &str = "xml";
 const EXT_SPARQL: &str = "sparql";
 const EXT_TXT: &str = "txt";
-const LF: char = '\n';
-const CRLF_SUFFIX: &str = "\r\n";
-const MSG_EDITOR_PREPARE_FAILED: &str = "Failed to prepare editor file: ";
 const MSG_NO_RESPONSE_VIEW: &str = "No response to view";
 const MSG_BODY_UPDATED: &str = "Updated body from editor";
 const MSG_DOC_UPDATED: &str = "Updated doc from editor";
@@ -42,8 +33,6 @@ const MSG_YML_INVALID: &str = "Invalid request yml: ";
 const MSG_YML_NOT_REQUEST: &str = "not an OpenCollection request file";
 const MSG_YML_READ_FAILED: &str = "Failed to read request yml: ";
 const MSG_YML_RELOADED: &str = "Reloaded request from yml: ";
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ExternalEditKind {
@@ -55,35 +44,13 @@ pub(super) enum ExternalEditKind {
 #[derive(Debug, Clone)]
 pub(super) struct ExternalEditSession {
     pub(super) kind: ExternalEditKind,
-    pub(super) path: PathBuf,
-    pub(super) last_seen: String,
-    pub(super) stamp: Option<FileStamp>,
+    pub(super) edit: ExternalEdit,
 }
 
 impl ExternalEditSession {
-    fn new(kind: ExternalEditKind, path: PathBuf, baseline: String) -> Self {
-        let stamp = file_stamp(&path);
-        Self {
-            kind,
-            path,
-            last_seen: baseline,
-            stamp,
-        }
+    fn new(kind: ExternalEditKind, edit: ExternalEdit) -> Self {
+        Self { kind, edit }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileStamp {
-    modified: Option<SystemTime>,
-    len: u64,
-}
-
-fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = fs::metadata(path).ok()?;
-    Some(FileStamp {
-        modified: meta.modified().ok(),
-        len: meta.len(),
-    })
 }
 
 fn body_extension(body_type: BodyType) -> &'static str {
@@ -93,43 +60,6 @@ fn body_extension(body_type: BodyType) -> &'static str {
         BodyType::Sparql => EXT_SPARQL,
         _ => EXT_TXT,
     }
-}
-
-fn editor_file_content(text: &str) -> String {
-    if text.is_empty() || text.ends_with(LF) {
-        text.to_string()
-    } else {
-        format!("{text}{LF}")
-    }
-}
-
-fn normalize_edited_text(raw: &str) -> String {
-    raw.strip_suffix(CRLF_SUFFIX)
-        .or_else(|| raw.strip_suffix(LF))
-        .unwrap_or(raw)
-        .to_string()
-}
-
-fn prepare_temp_file(file_name: &str, content: &str) -> Result<(PathBuf, String), String> {
-    let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir_name = TEMP_DIR_TEMPLATE
-        .replace("{pid}", &std::process::id().to_string())
-        .replace("{id}", &id.to_string());
-    let dir = std::env::temp_dir().join(dir_name);
-    fs::create_dir_all(&dir).map_err(|err| format!("{MSG_EDITOR_PREPARE_FAILED}{err}"))?;
-    let path = dir.join(file_name);
-    let payload = editor_file_content(content);
-    fs::write(&path, &payload).map_err(|err| format!("{MSG_EDITOR_PREPARE_FAILED}{err}"))?;
-    Ok((path, payload))
-}
-
-fn send_open_editor(path: &Path, tx: &mpsc::UnboundedSender<Action>) {
-    let _ = tx.send(Action::OpenCode {
-        file: path.to_string_lossy().into_owned(),
-        line: None,
-        symbol: None,
-        reload_git: false,
-    });
 }
 
 fn notify(tx: &mpsc::UnboundedSender<Action>, message: impl Into<String>, is_error: bool) {
@@ -147,37 +77,29 @@ impl HttpModule {
             "{BODY_FILE_PREFIX}.{}",
             body_extension(self.current.body_type)
         );
-        let (path, baseline) = match prepare_temp_file(&file_name, &self.current.body) {
-            Ok(prepared) => prepared,
+        let edit = match ExternalEdit::stage(&file_name, &self.current.body) {
+            Ok(edit) => edit,
             Err(err) => {
                 notify(tx, err, true);
                 return;
             }
         };
-        self.external_edit = Some(ExternalEditSession::new(
-            ExternalEditKind::Body,
-            path.clone(),
-            baseline,
-        ));
-        send_open_editor(&path, tx);
+        edit.open(tx);
+        self.external_edit = Some(ExternalEditSession::new(ExternalEditKind::Body, edit));
     }
 
     /// Edit the current request's visible doc text in the external editor.
     pub(super) fn edit_doc_in_editor(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         let visible_docs = strip_doc_marker(&self.current.docs);
-        let (path, baseline) = match prepare_temp_file(DOC_FILE_NAME, &visible_docs) {
-            Ok(prepared) => prepared,
+        let edit = match ExternalEdit::stage(DOC_FILE_NAME, &visible_docs) {
+            Ok(edit) => edit,
             Err(err) => {
                 notify(tx, err, true);
                 return;
             }
         };
-        self.external_edit = Some(ExternalEditSession::new(
-            ExternalEditKind::Doc,
-            path.clone(),
-            baseline,
-        ));
-        send_open_editor(&path, tx);
+        edit.open(tx);
+        self.external_edit = Some(ExternalEditSession::new(ExternalEditKind::Doc, edit));
     }
 
     /// Open the current request's backing `.yml` file in the external editor.
@@ -206,14 +128,14 @@ impl HttpModule {
                 return;
             }
         };
+        let edit = ExternalEdit::watch(path, baseline);
+        edit.open(tx);
         self.external_edit = Some(ExternalEditSession::new(
             ExternalEditKind::RequestYml {
                 folder: self.current.folder.clone(),
             },
-            path.clone(),
-            baseline,
+            edit,
         ));
-        send_open_editor(&path, tx);
     }
 
     /// View the latest response body in the external editor through a
@@ -224,14 +146,9 @@ impl HttpModule {
             return;
         };
         let file_name = format!("{RESPONSE_FILE_PREFIX}.{}", self.response_extension());
-        let path = match prepare_temp_file(&file_name, &content) {
-            Ok((path, _)) => path,
-            Err(err) => {
-                notify(tx, err, true);
-                return;
-            }
-        };
-        send_open_editor(&path, tx);
+        if let Err(err) = ExternalEdit::open_once(&file_name, &content, tx) {
+            notify(tx, err, true);
+        }
     }
 
     /// Poll the active external edit file; apply changes after the editor
@@ -240,43 +157,32 @@ impl HttpModule {
         let Some(session) = self.external_edit.as_mut() else {
             return;
         };
-        let stamp = file_stamp(&session.path);
-        if stamp == session.stamp {
-            return;
-        }
-        session.stamp = stamp;
-        let path = session.path.clone();
-        let Ok(raw) = fs::read_to_string(&path) else {
+        let Some(text) = session.edit.poll() else {
             return;
         };
-        if raw == session.last_seen {
-            return;
-        }
-        session.last_seen = raw.clone();
         let kind = session.kind.clone();
+        let path = session.edit.path().to_path_buf();
         match kind {
-            ExternalEditKind::Body => self.apply_external_body(&raw, tx),
-            ExternalEditKind::Doc => self.apply_external_doc(&raw, tx),
+            ExternalEditKind::Body => self.apply_external_body(&text, tx),
+            ExternalEditKind::Doc => self.apply_external_doc(&text, tx),
             ExternalEditKind::RequestYml { folder } => {
-                self.apply_external_request_yml(&path, folder.as_deref(), &raw, tx);
+                self.apply_external_request_yml(&path, folder.as_deref(), &text, tx);
             }
         }
     }
 
-    fn apply_external_body(&mut self, raw: &str, tx: &mpsc::UnboundedSender<Action>) {
-        let text = normalize_edited_text(raw);
+    fn apply_external_body(&mut self, text: &str, tx: &mpsc::UnboundedSender<Action>) {
         if text == self.current.body {
             return;
         }
-        self.current.body = text;
+        self.current.body = text.to_string();
         self.body_editor = Self::make_textarea(&self.current.body);
         notify(tx, MSG_BODY_UPDATED, false);
     }
 
-    fn apply_external_doc(&mut self, raw: &str, tx: &mpsc::UnboundedSender<Action>) {
-        let text = normalize_edited_text(raw);
+    fn apply_external_doc(&mut self, text: &str, tx: &mpsc::UnboundedSender<Action>) {
         let previous = self.current.docs.clone();
-        self.set_docs_text(&text);
+        self.set_docs_text(text);
         if self.current.docs != previous {
             notify(tx, MSG_DOC_UPDATED, false);
         }

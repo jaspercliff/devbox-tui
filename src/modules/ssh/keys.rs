@@ -200,6 +200,7 @@ impl Module for SshModule {
                     notify(tx, MSG_NO_HOST_SELECTED.to_string(), true);
                 }
             }
+            KeyCode::Char(KEY_ADD_HOST) => self.open_add_host_dialog(),
             KeyCode::Char(KEY_NEW_COLLECTION) => {
                 self.open_collection_name_dialog(CollectionNameMode::Create);
             }
@@ -246,6 +247,10 @@ impl Module for SshModule {
             } else {
                 self.connect_interactive(arg, tx);
             }
+            return true;
+        }
+        if cmd == CMD_SSH_ADD {
+            self.open_add_host_dialog();
             return true;
         }
         if cmd == CMD_SSH_RELOAD {
@@ -533,6 +538,72 @@ impl SshModule {
                     KeyCode::Char(c) if !c.is_control() && buffer.len() < MAX_HOST_NOTE_LEN => {
                         buffer.push(c);
                     }
+                    _ => {}
+                }
+                true
+            }
+            SshDialog::HostAdd {
+                alias,
+                hostname,
+                user,
+                port,
+                identity_file,
+                field,
+            } => {
+                match key.code {
+                    KeyCode::Tab | KeyCode::BackTab => {
+                        *field = if key.code == KeyCode::Tab {
+                            (*field + 1) % DIALOG_HOST_FIELD_COUNT
+                        } else {
+                            (*field + DIALOG_HOST_FIELD_COUNT - 1) % DIALOG_HOST_FIELD_COUNT
+                        };
+                    }
+                    KeyCode::Backspace => match *field {
+                        DIALOG_HOST_FIELD_ALIAS => {
+                            alias.pop();
+                        }
+                        DIALOG_HOST_FIELD_HOSTNAME => {
+                            hostname.pop();
+                        }
+                        DIALOG_HOST_FIELD_USER => {
+                            user.pop();
+                        }
+                        DIALOG_HOST_FIELD_PORT => {
+                            port.pop();
+                        }
+                        _ => {
+                            identity_file.pop();
+                        }
+                    },
+                    KeyCode::Char(c) if !c.is_control() => match *field {
+                        DIALOG_HOST_FIELD_ALIAS
+                            if client::is_valid_alias(&format!("{alias}{c}")) =>
+                        {
+                            alias.push(c);
+                        }
+                        DIALOG_HOST_FIELD_HOSTNAME
+                            if client::is_valid_remote_host(&format!("{hostname}{c}")) =>
+                        {
+                            hostname.push(c);
+                        }
+                        DIALOG_HOST_FIELD_USER
+                            if client::validate_username(&format!("{user}{c}")).is_ok() =>
+                        {
+                            user.push(c);
+                        }
+                        DIALOG_HOST_FIELD_PORT
+                            if c.is_ascii_digit() && port.len() < PORT_INPUT_MAX_LEN =>
+                        {
+                            port.push(c);
+                        }
+                        DIALOG_HOST_FIELD_IDENTITY
+                            if client::validate_identity_file(&format!("{identity_file}{c}"))
+                                .is_ok() =>
+                        {
+                            identity_file.push(c);
+                        }
+                        _ => {}
+                    },
                     _ => {}
                 }
                 true

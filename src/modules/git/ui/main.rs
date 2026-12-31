@@ -218,8 +218,8 @@ pub fn render_git(module: &mut GitModule, frame: &mut Frame, area: Rect) {
             text,
             scroll,
         } => render_viewer_modal(frame, area, title, text, *scroll),
-        GitInputMode::ConflictEdit { path, buffer } => {
-            render_conflict_edit_modal(frame, area, path, buffer)
+        GitInputMode::ConflictEdit { path, pane, buffer } => {
+            render_conflict_edit_modal(frame, area, path, pane.edit_title(), buffer)
         }
         GitInputMode::Normal => {}
     }

@@ -78,6 +78,7 @@
 - `:exec [命令]`：在选中容器执行交互命令
 - `:cp [路径]`：打开容器文件浏览器（支持目录浏览与多选拷贝）
 - `:savelogs [路径]` / `:wlogs [路径]`：将当前容器或 Compose 项目日志保存到文件（省略路径时弹出带默认文件名的输入窗）
+- Compose 页详情区 `Config` 的配置文件路径为可点击链接，单击或在 Compose 页按 `e`（或点 `Edit` 按钮）用 `$EDITOR` / 宿主 Neovim 打开对应 compose 文件编辑
 - `:run`：打开创建并运行容器表单
 - `:prune`：清理当前子标签的未使用资源
 
@@ -101,14 +102,14 @@
 
 ### Git (`4`)
 
-- **IDEA 风格 Git 窗口**：Log 默认显示分支拓扑（Graph）+ 引用标签药丸 + 作者/日期，右侧详情含提交信息头部（作者/日期/哈希/完整消息）、`Commit Files` 变更文件列表与对比面板（点击变更文件或详情焦点 `j` / `k` 切换，`Commit Files` 面板较窄（20%）并支持 `h` / `l`、`Alt+←` / `Alt+→` 与鼠标横向滚轮横向滚动查看长路径）；Files 视图右侧上方为 diff、下方为常驻 `Commit Message` 编辑框（`Tab` 或点击聚焦，`Enter` 换行，`Ctrl+S` / `Ctrl+Enter` 提交，`Ctrl+P` 提交并推送，`↑` / `↓` 回溯最近提交消息，`Ctrl+G` AI 草稿，`Esc` 返回），输入框聚焦时若为空会预填 `.gitmessage` / `commit.template`；文件列表为 lazygit 风格，分为 `Unstaged changes` 与 `Staged changes` 两个分区（分区标题不参与选择，`j` / `k` / `gg` / `G` 自动跳过），`Space` 暂存 / 取消暂存选中文件、`a` 全部暂存、`u` 全部取消暂存、`i` 添加到 `.gitignore`，`c` 打开提交弹窗（`Enter` 提交）
+- **IDEA 风格 Git 窗口**：Log 默认显示分支拓扑（Graph）+ 引用标签药丸 + 作者/日期，右侧详情含提交信息头部（作者/日期/哈希/完整消息）、`Commit Files` 变更文件列表与对比面板（点击变更文件或详情焦点 `j` / `k` 切换，`Commit Files` 面板较窄（20%）并支持 `h` / `l`、`Alt+←` / `Alt+→` 与鼠标横向滚轮横向滚动查看长路径）；Files 视图右侧上方为 diff、下方为常驻 `Commit Message` 编辑框（`Tab` 或点击聚焦，`Enter` 换行，`Ctrl+E` 在外部编辑器中编辑提交信息（保存后回写），`Ctrl+S` / `Ctrl+Enter` 提交，`Ctrl+P` 提交并推送，`↑` / `↓` 回溯最近提交消息，`Ctrl+G` AI 草稿，`Esc` 返回），输入框聚焦时若为空会预填 `.gitmessage` / `commit.template`；文件列表为 lazygit 风格，分为 `Unstaged changes` 与 `Staged changes` 两个分区（分区标题不参与选择，`j` / `k` / `gg` / `G` 自动跳过），`Space` 暂存 / 取消暂存选中文件、`a` 全部暂存、`u` 全部取消暂存、`i` 添加到 `.gitignore`，`c` 打开提交弹窗（`Enter` 提交）
 - **lazygit 风格键位**：`Space` 选择当前项（Files 暂存 / 取消暂存，目录行对整个目录生效，Branches 检出分支，Stashes apply，Worktrees 切换）；`c` 打开提交弹窗提交（预填模板/草稿，`Enter` 提交）/ `p` Pull / `P` Push（任意焦点下固定生效），`F` fetch（`--all --prune`；Worktrees 下 fetch 全部仓库），`r` 刷新，`S` stash（弹窗内 `Ctrl+U` 切换包含未跟踪文件），`C` 冲突解决；Log 列表常驻左侧底部（进入 Git 即可看到，顶部不设 Log 标签，按 `3` 聚焦它）；数字键 `1`–`5` 或在 `[` / `]` 切换 Files / Branches / Log（底部常驻列表）/ Stashes / Worktrees，Stashes / Worktrees 激活时临时替代底部 Log 槽位；按 `v` 在 Local（默认，本地分支）与 Remote（远程跟踪分支，标题右侧显示 `Local · v Remote` / `Remote · v Local`）间切换，按 `m` 在 Graph 拓扑（默认）与单行平铺列表（哈希、主题、作者与日期同一行，超出宽度不显示）间切换；在 Branches 用 `Space` 选中分支后即可 `p` / `P` 同步当前分支；详情翻页用 `n` / `N`，对比内容横向滚动用 `←` / `→`（`Shift` 加速，`0` / `Home` 复位，`$` / `End` 跳行尾，也支持鼠标横向滚轮与按指针位置分发滚轮）
 - 提交信息编辑框、提交弹窗与新建分支弹窗内按 `Ctrl+G`：调用配置的 AI 命令（默认 `opencode run`，可在 `config.json` 的 `ai_command` 修改）生成提交信息 / 分支名草稿并填入输入框（可继续编辑并手动确认才提交或创建分支）
 - Files 视图 `Space` 暂存/取消暂存选中文件或整个目录，`a` / `u` 全部暂存 / 取消暂存，`i` 将选中文件或目录加入 `.gitignore`，`dd` / `x` 丢弃；`h` 行级暂存、`b` blame、`B` 内联 blame 行、`w` 忽略空白差异、`E` 扩展上下文（3 → 10 行）、`A` Amend 开关、`e` 在编辑器打开选中文件（Neovim 浮窗下通过 RPC 在宿主窗口打开）、`T` 切换目录分组 / 扁平列表，`Enter` 折叠 / 展开目录，`Space` 在目录行上暂存 / 取消暂存整个目录；文件行只显示 Git 状态徽章（`M ` / `A ` / `??` 等），不附加 `staged` 文字；也可用 `:tree` / `:flat`；详情焦点下 `F7` / `Shift+F7` 在变更块间跳转
 - Branches 视图按 `Local` / `Remote` / `Tags` 分组并显示相对当前分支的 ahead/behind 与 `(gone)` 标记：`Enter` / `Space` 检出（远程分支自动建跟踪分支），`n` 打开新建菜单（`b` 新建分支 / `w` 新建 worktree），`m` 合并选中分支（冲突时自动打开三栏合并视图，中间为最终结果，`o` / `t` / `b` 取左 / 右 / 两边；有未完成合并时先自动完成已暂存的合并或重新打开冲突视图），`i` 以选中分支为基底 rebase，`d` 删除分支 / 远程分支 / 标签（被其它 worktree 检出的本地分支会确认后先删除该 worktree 再 `branch -D` 删除分支；当前分支或未合并且无确认时弹窗说明原因），`F2` 重命名本地分支，`t` 打 tag，`/` 实时过滤
 - Log 视图：`v` 切换 Local / Remote 日志范围，`m` 切换 Graph / 平铺列表，`/` 按提交消息过滤，`a` 仅看当前用户，`b` 仅看当前分支，`H` 切换 reflog 时间线，详情焦点 `f` 只看选中文件历史（`--follow`），滚动到底自动加载更多；`y` cherry-pick、`R` revert、`i` 交互式 rebase、`U` 重置菜单（`s`/`m`/`h`）、`u` 撤销最近一次提交、`o` 从提交建分支、`t` 打 tag、`Enter`（列表焦点）检出提交、`W` 与工作区对比、`V` 与当前分支对比、`e` / `E` / `D` AI 解释 / 审查 / 生成 PR 描述（可滚动查看器，`Esc` 关闭）
 - Stashes 视图 `Space` / `Enter` apply、`u` pop、`dd` / `x` drop；选中 stash 后详情分栏显示变更文件树，`j` / `k` 切换文件看单文件 diff，`Space` 仅应用选中文件（局部 apply）；Worktrees 视图 `Space` / `Enter` 切换、`o` 新增、`dd` / `x` 删除（确认弹窗内按 `d` 可同时删除该 worktree 检出的分支；当前/主 worktree 或删除失败时居中弹窗说明原因，`Enter` / `Esc` 关闭）、`F` fetch 全部仓库、`p` pull 全部仓库，并显示每个仓库的分支 / ahead-behind / 脏状态；worktree 分支有未合入当前 HEAD 的提交时行内标 `⚠ unmerged`，删除确认弹窗红字提醒未合并提交会被丢弃
-- 冲突文件三栏视图中，左列为 Ours、中间为 Final Result 最终结果、右列为 Theirs；详情焦点下 `[` / `]` 切换冲突块，`h` / `l` / `b` 只取左边 / 只取右边 / 两边都要（兼容 `o` / `t`，中间结果实时更新），全部解决后标题显示 `Ready`，按 `Enter` 才写回并暂存（有未解决块时提示剩余数量；若是最后一个冲突文件会同时完成合并 / 继续 rebase / cherry-pick / revert），`e` 编辑 Final Result 全文（`Ctrl+S` 更新到中间结果）；冲突解决弹窗支持 Accept Ours / Accept Theirs / Accept Both / Continue（含合并）/ Abort
+- 冲突文件三栏视图中，左列为 Ours、中间为 Final Result 最终结果、右列为 Theirs，三栏均可编辑（`Tab` / 点击聚焦后按 `e` 编辑当前栏全文，编辑弹窗内 `Ctrl+E` 可改用外部编辑器、`Ctrl+S` 保存到该栏）；详情焦点下 `[` / `]` 切换冲突块，`h` / `l` / `b` 只取左边 / 只取右边 / 两边都要（兼容 `o` / `t`，中间结果实时更新），每处冲突块在中间 Final Result 栏左右边框（与 Ours / Theirs 的间隔处）对应行有可点击的 `→`（取 Ours）与 `←`（取 Theirs）箭头，点击即把该侧内容送入中间；已合并的冲突块仍保留这对箭头且已合并侧高亮，再点另一侧箭头会把另一侧也合并进来（两边都要，按点击顺序拼接：先 `→` 后 `←` 为 Ours→Theirs，先 `←` 后 `→` 为 Theirs→Ours），再点已高亮的箭头会移除该侧、两侧都移除则恢复未解决冲突块（多处冲突可逐处分别选择左右，与 `h` / `l` 等价）；`u` 撤销上一次选择或分栏编辑（可多步撤销后重新选择，冲突三栏视图显示时焦点在文件列表也走冲突撤销，不会取消暂存）；刷新保持已做的冲突选择与已编辑的 Ours / Theirs；`Tab` / `Shift+Tab` 切换三栏焦点（也可鼠标点击某一栏的某一行直接聚焦该栏并定位光标，点击 Final Result 行会同时定位所在冲突块），`j` / `k` 移动行光标；全部解决后标题显示 `Ready`，按 `Enter` 才写回并暂存（有未解决块时提示剩余数量；若是最后一个冲突文件会同时完成合并 / 继续 rebase / cherry-pick / revert）；冲突解决弹窗支持 Accept Ours / Accept Theirs / Accept Both / Continue（含合并）/ Abort
 - `:r` / `:refresh`：刷新仓库状态
 - `:commit` / `:commit <消息>`：打开提交弹窗或直接提交
 - `:branch <名称>`：创建并切换到新分支（Branches 视图也可按 `n` 后选 `b`）
@@ -133,14 +134,14 @@
 - Issues：`n` 新建 Issue，`c` 评论，`x` 关闭，`X` 重新打开
 - Actions：`l` 查看 run 日志（失败日志优先，回退完整日志），`R` 重跑（确认框）；日志查看器内 `j` / `k`、`Ctrl+d` / `Ctrl+u`、`gg` / `G` 滚动，`Esc` / `q` 关闭
 - Summary 首页：年度贡献热力图（`gh api graphql` 查询登录账号的 `contributionsCollection`），右侧列出当年及前 5 年；选中色块以黄色高亮；`h` / `l`（`←` / `→`）前后一天，`k` / `j`（`↑` / `↓`）前后一周，`gg` / `G` 该年首尾，`y` / `Y` 切换更早 / 更晚年份，`r` 重新加载；也可点击色块或年份行选中
-- 弹窗：确认框 `y` / `Y` / `Enter` 确认、`n` / `Esc` 取消；错误弹窗 `y` 复制错误、`Esc` / `Enter` / `q` 关闭；评论与新建 Issue 输入框 `Ctrl+S` 提交、`Esc` 取消，新建 Issue 用 `Tab` 在 Title / Body 间切换
+- 弹窗：确认框 `y` / `Y` / `Enter` 确认、`n` / `Esc` 取消；错误弹窗 `y` 复制错误、`Esc` / `Enter` / `q` 关闭；评论与新建 Issue 输入框 `Ctrl+E` 在外部编辑器中编辑正文（保存后回写）、`Ctrl+S` 提交、`Esc` 取消，新建 Issue 用 `Tab` 在 Title / Body 间切换
 - `:refresh` 刷新；`:summary`、`:pulls` / `:prs`、`:issues`、`:actions` / `:runs`、`:contributions` / `:contrib`（切到 Summary 首页）切换子视图；顶层 `:5` / `:github` 或 `x github` 直接进入
 
 > GitHub 模块完整说明见 [GitHub 使用说明](modules/github.md)。
 
 ### Utils (`6`)
 
-- `[` / `]` 切换工具；`i` 编辑，`y` 复制，`Space c` 清空
+- `[` / `]` 切换工具；`i` 编辑，`Ctrl+E` 将当前输入交给外部编辑器（`$EDITOR` / 宿主 Neovim，保存后回写并重算输出），`y` 复制，`Space c` 清空
 - JSON：`=` 格式化、`Space m` 压缩
 - Base64：`Space e` 编码、`Space d` 解码、`Space u` 切换 URL-safe
 - Diff / JWT / KillPort：`Space r` 重新计算 / 解码 / 刷新；KillPort `/` 过滤、`x` 结束选中进程、`Space X` 强制结束、`Space K` 按端口 Kill
@@ -154,6 +155,7 @@
 
 - 左侧窄栏：`Collections` 面板上下合一（上半部分为 `All` 全量视图 + 可嵌套树形自定义集合；下半部分为当前集合主机列表，含备注列，按 `SSH config` / `Manual` 横线分组）、`Port forwards`；右侧内嵌 `Terminal`（未连接时显示 Output）
 - `n` 新建集合（以左侧当前选中的集合为父集合，`Tab` 切换父集合，支持二级及更深嵌套）、`r` 在集合栏重命名、`x` 在集合栏删除（子集合提升为顶层）；`a` 将选中主机移动到目标集合、`d` 从当前集合移除主机、`b` 编辑主机备注；`Enter` / `l` 在集合栏进入主机列表
+- `A` / `:sshadd`（或点击 `[+ Host]`）：打开手动添加 SSH 连接表单（`Name` / `Host` / `User` / `Port` / `Identity file`，`Tab` 切字段、`Enter` 保存、`Esc` 取消），保存到 `~/.xdeck/ssh_hosts.json` 并归入 `Manual` 分组
 - `Enter` / `:ssh [别名]`：在右侧内嵌终端直接连接（`portable-pty` + `vt100`），支持 ANSI 颜色、全屏程序与窗口尺寸同步
 - `Ctrl+]` 然后 `q`：断开内嵌终端（`Ctrl+]` 然后 `t` 断开并打开文件传输、`Ctrl+]` 然后 `?` 打开帮助）；终端激活时其余按键直通远端
 - `c`：打开远程命令输入框，`Enter` 后台执行、`Esc` 取消；输出与退出码显示在 Output 面板
@@ -164,4 +166,4 @@
 - `:sshcmd <别名> <命令>`：后台执行单次远程命令
 - `:sshtransfer`：打开双栏文件传输弹框
 - `:sshforward <别名> <本地端口> <远程主机> <远程端口>`：建立本地端口转发
-- `:sshreload`：重新加载 `~/.ssh/config` 与配置补充的主机
+- `:sshreload`：重新加载 `~/.ssh/config`、手动添加的连接与配置补充的主机

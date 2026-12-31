@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use tokio::process::Command;
 
 use super::constants::*;
-use super::state::{SshHost, SshHostSource, SshOutput};
+use super::state::{HOME_TILDE, ManualHost, ManualHostStore, SshHost, SshHostSource, SshOutput};
 
 /// Return the user's `~/.ssh/config` path when `HOME` is available.
 pub fn ssh_config_path() -> Option<PathBuf> {
@@ -65,12 +65,254 @@ pub fn validate_command(raw: &str) -> Result<String, String> {
     Ok(command.to_string())
 }
 
+/// Validate an optional SSH username (letters, digits, `.`, `_`, `-`).
+pub fn validate_username(raw: &str) -> Result<Option<String>, String> {
+    let user = raw.trim();
+    if user.is_empty() {
+        return Ok(None);
+    }
+    let valid = user.len() <= MAX_USERNAME_LEN
+        && !user.starts_with('-')
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !valid {
+        return Err(MSG_INVALID_USER.to_string());
+    }
+    Ok(Some(user.to_string()))
+}
+
+/// Validate an optional identity file path (passed as its own argv token).
+pub fn validate_identity_file(raw: &str) -> Result<Option<String>, String> {
+    let path = raw.trim();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let valid =
+        path.len() <= PATH_MAX_LEN && !path.starts_with('-') && !path.chars().any(char::is_control);
+    if !valid {
+        return Err(MSG_INVALID_IDENTITY.to_string());
+    }
+    Ok(Some(path.to_string()))
+}
+
 pub fn validate_remote_host(raw: &str) -> Result<String, String> {
     let host = raw.trim();
     if !is_valid_remote_host(host) {
         return Err(format!("{MSG_INVALID_REMOTE_HOST}: {host}"));
     }
     Ok(host.to_string())
+}
+
+/// Normalize a persisted manual host, dropping entries that fail validation.
+pub fn normalize_manual_host(entry: &ManualHost) -> Option<ManualHost> {
+    let alias = validate_alias(&entry.alias).ok()?;
+    let hostname = validate_remote_host(&entry.hostname).ok()?;
+    let user = validate_username(entry.user.as_deref().unwrap_or_default()).ok()?;
+    let identity_file =
+        validate_identity_file(entry.identity_file.as_deref().unwrap_or_default()).ok()?;
+    let port = entry
+        .port
+        .filter(|port| (MIN_PORT..=MAX_PORT).contains(port));
+    Some(ManualHost {
+        alias,
+        hostname,
+        user,
+        port,
+        identity_file,
+    })
+}
+
+/// Expand a leading `~` or `~/` in an identity file path for the `ssh -i` flag.
+pub fn expand_identity_path(path: &str) -> String {
+    let home = std::env::var(HOME_ENV).unwrap_or_default();
+    if home.is_empty() {
+        return path.to_string();
+    }
+    if path == HOME_TILDE {
+        return home;
+    }
+    match path.strip_prefix(&format!("{HOME_TILDE}{PATH_SEPARATOR}")) {
+        Some(rest) => format!("{home}{PATH_SEPARATOR}{rest}"),
+        None => path.to_string(),
+    }
+}
+
+/// Destination arguments (options + host) for a manual host, so connections
+/// work without an `~/.ssh/config` entry.
+pub fn build_manual_spec(host: &ManualHost) -> (Vec<String>, String) {
+    let mut options = Vec::new();
+    if let Some(port) = host.port {
+        options.push(SSH_FLAG_PORT.to_string());
+        options.push(port.to_string());
+    }
+    if let Some(user) = &host.user {
+        options.push(SSH_FLAG_LOGIN.to_string());
+        options.push(user.clone());
+    }
+    if let Some(identity) = &host.identity_file {
+        options.push(SSH_FLAG_IDENTITY.to_string());
+        options.push(expand_identity_path(identity));
+    }
+    (options, host.hostname.clone())
+}
+
+/// `~/.xdeck/ssh_hosts.json` holding connections added in the UI.
+pub fn manual_hosts_path() -> Option<PathBuf> {
+    crate::storage::state_dir().map(|dir| dir.join(MANUAL_HOSTS_FILE))
+}
+
+pub fn load_manual_hosts_from(path: &std::path::Path) -> Vec<ManualHost> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(store) = serde_json::from_str::<ManualHostStore>(&text) else {
+        return Vec::new();
+    };
+    let mut hosts: Vec<ManualHost> = Vec::new();
+    for entry in store.hosts {
+        let Some(host) = normalize_manual_host(&entry) else {
+            continue;
+        };
+        if hosts.iter().any(|existing| existing.alias == host.alias) {
+            continue;
+        }
+        hosts.push(host);
+        if hosts.len() >= MAX_HOSTS {
+            break;
+        }
+    }
+    hosts
+}
+
+pub fn load_manual_hosts() -> Vec<ManualHost> {
+    manual_hosts_path()
+        .map(|path| load_manual_hosts_from(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_manual_hosts_to(path: &std::path::Path, hosts: &[ManualHost]) -> Result<(), String> {
+    let store = ManualHostStore {
+        hosts: hosts.to_vec(),
+    };
+    let text = serde_json::to_string_pretty(&store)
+        .map_err(|err| format!("{MSG_HOST_SAVE_FAILED}{err}"))?;
+    crate::storage::write_atomic(path, text.as_bytes())
+        .map_err(|err| format!("{MSG_HOST_SAVE_FAILED}{err}"))
+}
+
+pub fn save_manual_hosts(hosts: &[ManualHost]) -> Result<(), String> {
+    let path = manual_hosts_path()
+        .ok_or_else(|| format!("{MSG_HOST_SAVE_FAILED}{MSG_STATE_DIR_UNAVAILABLE}"))?;
+    save_manual_hosts_to(&path, hosts)
+}
+
+fn ssh_config_has_alias(alias: &str) -> bool {
+    ssh_config_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| parse_ssh_config(&text))
+        .is_some_and(|hosts| hosts.iter().any(|host| host.alias == alias))
+}
+
+/// Resolve how `ssh` should address `alias`: `~/.ssh/config` entries keep
+/// using the alias, manually added connections expand to explicit flags.
+fn connection_spec(alias: &str) -> (Vec<String>, String) {
+    if ssh_config_has_alias(alias) {
+        return (Vec::new(), alias.to_string());
+    }
+    match load_manual_hosts()
+        .into_iter()
+        .find(|host| host.alias == alias)
+    {
+        Some(host) => build_manual_spec(&host),
+        None => (Vec::new(), alias.to_string()),
+    }
+}
+
+fn build_interactive_with(options: &[String], destination: &str) -> Vec<String> {
+    let mut args = vec![SSH_FLAG_FORCE_TTY.to_string()];
+    args.extend_from_slice(options);
+    args.push(destination.to_string());
+    args
+}
+
+fn build_command_with(options: &[String], destination: &str, command: &str) -> Vec<String> {
+    let mut args = vec![
+        SSH_FLAG_STDIN_NULL.to_string(),
+        SSH_FLAG_OPTION.to_string(),
+        SSH_OPTION_BATCH_MODE.to_string(),
+        SSH_FLAG_OPTION.to_string(),
+        SSH_OPTION_CONNECT_TIMEOUT.to_string(),
+    ];
+    args.extend_from_slice(options);
+    args.push(destination.to_string());
+    args.push(command.to_string());
+    args
+}
+
+fn build_forward_with(
+    options: &[String],
+    destination: &str,
+    local_port: u16,
+    remote_host: &str,
+    remote_port: u16,
+) -> Vec<String> {
+    let mut args = vec![
+        SSH_FLAG_NO_REMOTE_COMMAND.to_string(),
+        SSH_FLAG_OPTION.to_string(),
+        SSH_OPTION_EXIT_ON_FORWARD_FAILURE.to_string(),
+        SSH_FLAG_OPTION.to_string(),
+        SSH_OPTION_CONNECT_TIMEOUT.to_string(),
+        SSH_FLAG_LOCAL_FORWARD.to_string(),
+        format!("{LOCAL_FORWARD_BIND}:{local_port}:{remote_host}:{remote_port}"),
+    ];
+    args.extend_from_slice(options);
+    args.push(destination.to_string());
+    args
+}
+
+pub fn runtime_interactive_args(alias: &str) -> Vec<String> {
+    let (options, destination) = connection_spec(alias);
+    if options.is_empty() && destination == alias {
+        return build_interactive_args(alias);
+    }
+    build_interactive_with(&options, &destination)
+}
+
+pub fn runtime_command_args(alias: &str, command: &str) -> Vec<String> {
+    let (options, destination) = connection_spec(alias);
+    if options.is_empty() && destination == alias {
+        return build_command_args(alias, command);
+    }
+    build_command_with(&options, &destination, command)
+}
+
+pub fn runtime_transfer_args(alias: &str, remote_cmd: &str) -> Vec<String> {
+    let (options, destination) = connection_spec(alias);
+    let mut args = vec![
+        SSH_FLAG_NO_TTY.to_string(),
+        SSH_FLAG_OPTION.to_string(),
+        SSH_OPTION_BATCH_MODE.to_string(),
+        SSH_FLAG_OPTION.to_string(),
+        SSH_OPTION_CONNECT_TIMEOUT.to_string(),
+    ];
+    args.extend(options);
+    args.push(destination);
+    args.push(remote_cmd.to_string());
+    args
+}
+
+pub fn runtime_forward_args(
+    alias: &str,
+    local_port: u16,
+    remote_host: &str,
+    remote_port: u16,
+) -> Vec<String> {
+    let (options, destination) = connection_spec(alias);
+    if options.is_empty() && destination == alias {
+        return build_forward_args(alias, local_port, remote_host, remote_port);
+    }
+    build_forward_with(&options, &destination, local_port, remote_host, remote_port)
 }
 
 pub fn build_interactive_args(alias: &str) -> Vec<String> {
@@ -226,12 +468,23 @@ fn split_keyword(line: &str) -> Option<(String, &str)> {
     }
 }
 
-/// Collect hosts from `~/.ssh/config` and `config.json` `ssh_hosts`.
+/// Collect hosts from `~/.ssh/config`, UI-added manual connections and
+/// `config.json` `ssh_hosts`.
 pub fn load_hosts() -> Vec<SshHost> {
     let mut hosts = ssh_config_path()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .map(|text| parse_ssh_config(&text))
         .unwrap_or_default();
+
+    for manual in load_manual_hosts() {
+        if hosts.len() >= MAX_HOSTS {
+            break;
+        }
+        if hosts.iter().any(|h| h.alias == manual.alias) {
+            continue;
+        }
+        hosts.push(manual.to_ssh_host());
+    }
 
     for alias in &crate::config::get().ssh_hosts {
         if !is_valid_alias(alias) || hosts.len() >= MAX_HOSTS {
@@ -265,7 +518,7 @@ pub fn load_hosts() -> Vec<SshHost> {
 /// Run a single non-interactive command on `alias` and capture its output.
 pub async fn run_remote_command(alias: &str, command: &str) -> Result<SshOutput, String> {
     let output = Command::new(SSH_BIN)
-        .args(build_command_args(alias, command))
+        .args(runtime_command_args(alias, command))
         .output()
         .await
         .map_err(|e| format!("{MSG_SSH_NOT_FOUND}: {e}"))?;

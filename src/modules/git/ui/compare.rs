@@ -6,6 +6,7 @@
 
 use ratatui::{
     Frame,
+    buffer::Buffer,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -13,13 +14,17 @@ use ratatui::{
 };
 
 use super::super::{
-    GitFocus, GitModule,
-    compare::{CompareRow, CompareRowKind, parse_conflict_hunks, word_diff_segments},
+    GitFocus, GitModule, click_kind,
+    compare::{
+        AppliedSides, CompareRow, CompareRowKind, ConflictSide, parse_conflict_hunks,
+        word_diff_segments,
+    },
     constants::*,
     state::{CompareRenderCache, RenderedComparePane},
 };
 use super::highlight::highlight_code;
 use super::text::sanitize_line;
+use crate::click::{self, Click};
 use crate::theme;
 
 #[cfg(test)]
@@ -79,18 +84,19 @@ fn scroll_position_hint(module: &GitModule) -> String {
     )
 }
 
-fn render_pane(
-    frame: &mut Frame,
-    area: Rect,
-    label: &str,
+struct PaneView<'a> {
+    label: &'a str,
     color: Color,
-    gutter: &[Line<'static>],
-    code: &[Line<'static>],
+    gutter: &'a [Line<'static>],
+    code: &'a [Line<'static>],
     horizontal_scroll: u16,
-) {
-    let block = theme::panel_block(false).title(Line::from(vec![Span::styled(
-        format!(" {label} "),
-        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    active: bool,
+}
+
+fn render_pane(frame: &mut Frame, area: Rect, view: PaneView<'_>) {
+    let block = theme::panel_block(view.active).title(Line::from(vec![Span::styled(
+        format!(" {} ", view.label),
+        Style::default().fg(view.color).add_modifier(Modifier::BOLD),
     )]));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -100,9 +106,9 @@ fn render_pane(
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(CMP_GUTTER_WIDTH), Constraint::Min(0)])
         .split(inner);
-    frame.render_widget(Paragraph::new(gutter.to_vec()), columns[0]);
+    frame.render_widget(Paragraph::new(view.gutter.to_vec()), columns[0]);
     frame.render_widget(
-        Paragraph::new(code.to_vec()).scroll((0, horizontal_scroll)),
+        Paragraph::new(view.code.to_vec()).scroll((0, view.horizontal_scroll)),
         columns[1],
     );
 }
@@ -157,6 +163,7 @@ pub(super) fn render_compare(module: &mut GitModule, frame: &mut Frame, area: Re
             panes: vec![old_pane, new_pane],
             page: Some(module.detail_page),
             page_size: module.detail_page_size,
+            conflict_highlight: false,
         };
     }
     let max_width = module
@@ -195,11 +202,14 @@ pub(super) fn render_compare(module: &mut GitModule, frame: &mut Frame, area: Re
         render_pane(
             frame,
             columns[idx],
-            label,
-            color,
-            scrolled_lines(&pane.gutter, module),
-            scrolled_lines(&pane.code, module),
-            module.detail_horizontal_scroll,
+            PaneView {
+                label,
+                color,
+                gutter: scrolled_lines(&pane.gutter, module),
+                code: scrolled_lines(&pane.code, module),
+                horizontal_scroll: module.detail_horizontal_scroll,
+                active: false,
+            },
         );
     }
 }
@@ -335,7 +345,10 @@ pub(super) fn render_conflict(module: &mut GitModule, frame: &mut Frame, area: R
         code_width_for(pane_width),
     );
 
-    if !cache_valid(module, columns_count) {
+    let detail_active = module.focus == GitFocus::Detail;
+    if !cache_valid(module, columns_count)
+        || module.compare_render_cache.conflict_highlight != detail_active
+    {
         let sides = module.conflict_sides.clone().unwrap_or_default();
         let from = page_bounds(module, sides.line_count());
         let panes: [(&[String], bool); 3] = [
@@ -343,17 +356,28 @@ pub(super) fn render_conflict(module: &mut GitModule, frame: &mut Frame, area: R
             (&sides.result, true),
             (&sides.theirs, false),
         ];
+        let active_pane = detail_active.then(|| module.conflict_pane.index());
+        let cursor_row = module.conflict_cursor;
         let cached = panes
             .into_iter()
-            .map(|(lines, is_result)| {
+            .enumerate()
+            .map(|(idx, (lines, is_result))| {
                 let slice = visible_page_slice(lines, module);
-                build_conflict_pane(slice, from.0 + 1, is_result)
+                let highlight = if active_pane == Some(idx) {
+                    ConflictRowHighlight {
+                        cursor_row: Some(cursor_row),
+                    }
+                } else {
+                    ConflictRowHighlight::default()
+                };
+                build_conflict_pane(slice, from.0, is_result, highlight)
             })
             .collect();
         module.compare_render_cache = CompareRenderCache {
             panes: cached,
             page: Some(module.detail_page),
             page_size: module.detail_page_size,
+            conflict_highlight: detail_active,
         };
     }
     let max_width = module
@@ -415,23 +439,220 @@ pub(super) fn render_conflict(module: &mut GitModule, frame: &mut Frame, area: R
     ];
     for (idx, (label, color)) in labels.into_iter().enumerate() {
         let pane = &module.compare_render_cache.panes[idx];
+        let pane_active = active && module.conflict_pane.index() == idx;
         render_pane(
             frame,
             columns[idx],
-            label,
-            color,
-            scrolled_lines(&pane.gutter, module),
-            scrolled_lines(&pane.code, module),
-            module.detail_horizontal_scroll,
+            PaneView {
+                label,
+                color,
+                gutter: scrolled_lines(&pane.gutter, module),
+                code: scrolled_lines(&pane.code, module),
+                horizontal_scroll: module.detail_horizontal_scroll,
+                active: pane_active,
+            },
+        );
+    }
+    register_conflict_line_hits(module, &columns);
+    let page_start = module
+        .conflict_sides
+        .as_ref()
+        .map(|sides| page_bounds(module, sides.line_count()).0)
+        .unwrap_or(0);
+    render_conflict_arrows(frame, module, &columns, page_start);
+}
+
+/// Make every visible conflict line clickable so a click selects the pane and
+/// places the cursor on that line.
+fn register_conflict_line_hits(module: &GitModule, columns: &[Rect]) {
+    let Some(sides) = &module.conflict_sides else {
+        return;
+    };
+    let pane_lens = [sides.ours.len(), sides.result.len(), sides.theirs.len()];
+    let page_start = page_bounds(module, sides.line_count()).0;
+    let scroll = module.detail_scroll as usize;
+    for (idx, rect) in columns.iter().enumerate() {
+        let inner = theme::panel_block(false).inner(*rect);
+        let pane_len = pane_lens.get(idx).copied().unwrap_or(0);
+        for offset in 0..inner.height {
+            let row = page_start + scroll + offset as usize;
+            if row >= pane_len {
+                break;
+            }
+            click::add(
+                Rect {
+                    x: inner.x,
+                    y: inner.y.saturating_add(offset),
+                    width: inner.width,
+                    height: 1,
+                },
+                Click::Module(
+                    click_kind::CONFLICT_LINE,
+                    idx as u16,
+                    row.min(u16::MAX as usize) as u16,
+                ),
+            );
+        }
+    }
+}
+
+/// Draw `→` (take Ours) and `←` (take Theirs) arrows on the Final Result
+/// pane's left/right border at each visible conflict hunk, and register one
+/// hit rect per arrow. The hit rect also covers the adjacent pane border so
+/// the 1-cell gutter arrow is easier to click. Already-resolved hunks keep
+/// their arrow pair so clicking the other side merges both sides in place.
+fn render_conflict_arrows(
+    frame: &mut Frame,
+    module: &GitModule,
+    columns: &[Rect],
+    page_start: usize,
+) {
+    let Some(sides) = &module.conflict_sides else {
+        return;
+    };
+    let Some(result_rect) = columns.get(1).copied() else {
+        return;
+    };
+    if result_rect.width == 0 {
+        return;
+    }
+    let pane_inner = theme::panel_block(false).inner(result_rect);
+    if pane_inner.height == 0 || result_rect.width < CMP_CONFLICT_ARROW_HIT_WIDTH {
+        return;
+    }
+    let left_x = result_rect.x;
+    let right_x = result_rect.x + result_rect.width - 1;
+    let first_visible = page_start + module.detail_scroll as usize;
+    let buffer = frame.buffer_mut();
+    let hunks = parse_conflict_hunks(&sides.result);
+    for (idx, hunk) in hunks.iter().enumerate() {
+        let Some(y) = conflict_arrow_row(pane_inner, first_visible, hunk.start) else {
+            continue;
+        };
+        draw_conflict_arrow_pair(buffer, left_x, right_x, y, AppliedSides::default());
+        register_conflict_arrow_hits(
+            left_x,
+            right_x,
+            y,
+            click_kind::CONFLICT_APPLY,
+            idx.min(u16::MAX as usize) as u16,
+        );
+    }
+    for (idx, ghost) in module.conflict_resolved.iter().enumerate() {
+        let Some(y) = conflict_arrow_row(pane_inner, first_visible, ghost.start) else {
+            continue;
+        };
+        draw_conflict_arrow_pair(buffer, left_x, right_x, y, ghost.applied);
+        register_conflict_arrow_hits(
+            left_x,
+            right_x,
+            y,
+            click_kind::CONFLICT_APPLY_RESOLVED,
+            idx.min(u16::MAX as usize) as u16,
         );
     }
 }
 
-fn build_conflict_pane(lines: &[String], first_no: usize, is_result: bool) -> RenderedComparePane {
+fn conflict_arrow_row(pane_inner: Rect, first_visible: usize, row: usize) -> Option<u16> {
+    if row < first_visible {
+        return None;
+    }
+    let offset = row - first_visible;
+    if offset >= pane_inner.height as usize {
+        return None;
+    }
+    Some(pane_inner.y.saturating_add(offset as u16))
+}
+
+fn draw_conflict_arrow_pair(
+    buffer: &mut Buffer,
+    left_x: u16,
+    right_x: u16,
+    y: u16,
+    applied: AppliedSides,
+) {
+    buffer.set_string(
+        left_x,
+        y,
+        CMP_CONFLICT_APPLY_OURS,
+        conflict_arrow_style(theme::cyan(), applied.has(ConflictSide::Ours)),
+    );
+    buffer.set_string(
+        right_x,
+        y,
+        CMP_CONFLICT_APPLY_THEIRS,
+        conflict_arrow_style(theme::green(), applied.has(ConflictSide::Theirs)),
+    );
+}
+
+fn register_conflict_arrow_hits(left_x: u16, right_x: u16, y: u16, kind: u16, index: u16) {
+    let arrows = [
+        (left_x.saturating_sub(1), CONFLICT_SIDE_OURS),
+        (right_x, CONFLICT_SIDE_THEIRS),
+    ];
+    for (x, side) in arrows {
+        click::add(
+            Rect {
+                x,
+                y,
+                width: CMP_CONFLICT_ARROW_HIT_WIDTH,
+                height: 1,
+            },
+            Click::Module(kind, index, side),
+        );
+    }
+}
+
+/// Applied sides use a highlighted background so it is obvious which side is
+/// already merged into the Final Result (clicking it again removes it).
+fn conflict_arrow_style(fg: Color, applied: bool) -> Style {
+    let style = Style::default()
+        .fg(fg)
+        .bg(theme::bg_surface())
+        .add_modifier(Modifier::BOLD);
+    if applied {
+        style
+            .bg(theme::bg_highlight())
+            .add_modifier(Modifier::UNDERLINED)
+    } else {
+        style
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ConflictRowHighlight {
+    cursor_row: Option<usize>,
+}
+
+fn apply_line_style(line: Line<'static>, style: Style) -> Line<'static> {
+    let spans: Vec<Span<'static>> = line
+        .spans
+        .into_iter()
+        .map(|span| patch_span(span, style))
+        .collect();
+    Line::from(spans).style(style)
+}
+
+fn build_conflict_pane(
+    lines: &[String],
+    page_start: usize,
+    is_result: bool,
+    highlight: ConflictRowHighlight,
+) -> RenderedComparePane {
     let mut gutter = Vec::with_capacity(lines.len());
     let mut code = Vec::with_capacity(lines.len());
     for (idx, text) in lines.iter().enumerate() {
-        let (g, c) = conflict_line(text, first_no + idx, is_result);
+        let row = page_start + idx;
+        let (mut g, mut c) = conflict_line(text, row + 1, is_result);
+        let style = if highlight.cursor_row == Some(row) {
+            Some(theme::highlight_row_style())
+        } else {
+            None
+        };
+        if let Some(style) = style {
+            g = apply_line_style(g, style);
+            c = apply_line_style(c, style);
+        }
         gutter.push(g);
         code.push(c);
     }
@@ -450,7 +671,7 @@ fn conflict_line(text: &str, no: usize, is_result: bool) -> (Line<'static>, Line
             || text.starts_with(CMP_CONFLICT_MARK_SEP)
             || text.starts_with(CMP_CONFLICT_MARK_THEIRS));
     let color = if marker { theme::orange() } else { theme::fg() };
-    let gutter = vec![
+    let mut gutter: Vec<Span<'static>> = vec![
         Span::styled(
             format!("{CMP_GUTTER_CONTEXT} "),
             Style::default().fg(theme::fg_muted()),
@@ -464,19 +685,21 @@ fn conflict_line(text: &str, no: usize, is_result: bool) -> (Line<'static>, Line
             Style::default().fg(theme::border_inactive()),
         ),
     ];
-    let mut code = highlight_code(&text, color);
+    let mut text_code = highlight_code(&text, color);
     if marker {
         let highlight = Style::default()
             .fg(theme::orange())
             .bg(theme::bg_highlight());
-        let gutter: Vec<Span<'static>> = gutter
+        gutter = gutter
             .into_iter()
             .map(|s| patch_span(s, highlight))
             .collect();
-        code = code.into_iter().map(|s| patch_span(s, highlight)).collect();
-        return (Line::from(gutter), Line::from(code));
+        text_code = text_code
+            .into_iter()
+            .map(|s| patch_span(s, highlight))
+            .collect();
     }
-    (Line::from(gutter), Line::from(code))
+    (Line::from(gutter), Line::from(text_code))
 }
 
 #[cfg(test)]

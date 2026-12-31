@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::process::Command;
@@ -426,6 +427,32 @@ impl GhContributionCalendar {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GhMergeInfo {
+    pub number: u64,
+    pub title: String,
+    pub merged_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GhRepoOverview {
+    pub open_pulls: u64,
+    pub open_issues: u64,
+    pub last_merge: Option<GhMergeInfo>,
+    pub actions_total: u32,
+    pub actions_success: u32,
+}
+
+impl GhRepoOverview {
+    /// Rounded success percentage over completed, non-skipped runs in the window.
+    pub fn actions_success_rate(&self) -> Option<u32> {
+        if self.actions_total == 0 {
+            return None;
+        }
+        Some((self.actions_success * 100 + self.actions_total / 2) / self.actions_total)
+    }
+}
+
 // ── JSON DTOs ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize, Default)]
@@ -760,6 +787,71 @@ struct ContributionDayDto {
     contribution_level: String,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct RepoOverviewResponseDto {
+    #[serde(default)]
+    data: Option<RepoOverviewDataDto>,
+    #[serde(default)]
+    errors: Vec<GraphQlErrorDto>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RepoOverviewDataDto {
+    #[serde(default)]
+    repository: Option<RepoOverviewRepositoryDto>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RepoOverviewRepositoryDto {
+    #[serde(default)]
+    pull_requests: Option<TotalCountDto>,
+    #[serde(default)]
+    issues: Option<TotalCountDto>,
+    #[serde(default)]
+    merged: Option<MergedPullConnectionDto>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct TotalCountDto {
+    #[serde(default)]
+    total_count: u64,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct MergedPullConnectionDto {
+    #[serde(default)]
+    nodes: Vec<MergedPullNodeDto>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MergedPullNodeDto {
+    #[serde(default)]
+    number: u64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    merged_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ActionsRunsResponseDto {
+    #[serde(default)]
+    workflow_runs: Vec<ActionRunDto>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ActionRunDto {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    created_at: String,
+}
+
 // ── Argument builders ──────────────────────────────────────────────────────
 
 fn cmd_args(cmd: &[&str]) -> Vec<String> {
@@ -877,6 +969,34 @@ fn contributions_args(year: i32) -> Vec<String> {
     let mut args = cmd_args(CMD_API_GRAPHQL);
     args.push(FLAG_RAW_FIELD.to_string());
     args.push(format!("{GRAPHQL_QUERY_PREFIX}{query}"));
+    args
+}
+
+fn split_repo_name(name_with_owner: &str) -> Option<(&str, &str)> {
+    let (owner, name) = name_with_owner.split_once(REPO_NAME_SEPARATOR)?;
+    (!owner.is_empty() && !name.is_empty()).then_some((owner, name))
+}
+
+fn repo_overview_query(owner: &str, name: &str) -> String {
+    REPO_OVERVIEW_QUERY
+        .replace(PH_OWNER, owner)
+        .replace(PH_NAME, name)
+}
+
+fn repo_overview_args(owner: &str, name: &str) -> Vec<String> {
+    let query = repo_overview_query(owner, name);
+    let mut args = cmd_args(CMD_API_GRAPHQL);
+    args.push(FLAG_RAW_FIELD.to_string());
+    args.push(format!("{GRAPHQL_QUERY_PREFIX}{query}"));
+    args
+}
+
+fn actions_runs_args(name_with_owner: &str) -> Vec<String> {
+    let endpoint = OVERVIEW_ACTIONS_ENDPOINT_FORMAT
+        .replace(PH_REPO, name_with_owner)
+        .replace(PH_PER_PAGE, &OVERVIEW_ACTIONS_PER_PAGE.to_string());
+    let mut args = cmd_args(CMD_API);
+    args.push(endpoint);
     args
 }
 
@@ -1196,22 +1316,97 @@ fn contribution_level_from(raw: &str, count: u32) -> u8 {
     }
 }
 
+fn graphql_error(errors: &[GraphQlErrorDto]) -> Option<GhError> {
+    if errors.is_empty() {
+        return None;
+    }
+    let message = errors
+        .iter()
+        .map(|error| error.message.trim())
+        .filter(|message| !message.is_empty())
+        .collect::<Vec<_>>()
+        .join(GRAPHQL_ERROR_JOIN);
+    let message = if message.is_empty() {
+        ERR_GH_UNKNOWN.to_string()
+    } else {
+        message
+    };
+    Some(classify_failure(message))
+}
+
+fn parse_repo_overview(out: &str) -> Result<GhRepoOverview, GhError> {
+    let dto: RepoOverviewResponseDto = parse_json(out)?;
+    if let Some(err) = graphql_error(&dto.errors) {
+        return Err(err);
+    }
+    let Some(repo) = dto.data.and_then(|data| data.repository) else {
+        return Err(GhError::Failed(ERR_OVERVIEW_MISSING_DATA.to_string()));
+    };
+    let open_pulls = repo
+        .pull_requests
+        .map(|counts| counts.total_count)
+        .unwrap_or_default();
+    let open_issues = repo
+        .issues
+        .map(|counts| counts.total_count)
+        .unwrap_or_default();
+    let last_merge = repo
+        .merged
+        .map(|connection| connection.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|node| {
+            let merged_at = node.merged_at.filter(|value| !value.is_empty())?;
+            Some(GhMergeInfo {
+                number: node.number,
+                title: node.title,
+                merged_at,
+            })
+        })
+        .max_by(|left, right| left.merged_at.cmp(&right.merged_at));
+    Ok(GhRepoOverview {
+        open_pulls,
+        open_issues,
+        last_merge,
+        actions_total: 0,
+        actions_success: 0,
+    })
+}
+
+fn summarize_actions_runs(out: &str, now: DateTime<Utc>) -> Result<(u32, u32), GhError> {
+    let dto: ActionsRunsResponseDto = parse_json(out)?;
+    let cutoff = now - Duration::days(OVERVIEW_ACTIONS_WINDOW_DAYS);
+    let mut total = 0u32;
+    let mut success = 0u32;
+    for run in dto.workflow_runs {
+        let Ok(created) = DateTime::parse_from_rfc3339(&run.created_at) else {
+            continue;
+        };
+        if created.with_timezone(&Utc) < cutoff {
+            continue;
+        }
+        if run.status.to_ascii_lowercase() != RUN_STATUS_COMPLETED {
+            continue;
+        }
+        let conclusion = run.conclusion.unwrap_or_default().to_ascii_lowercase();
+        if conclusion == RUN_CONCLUSION_EMPTY
+            || conclusion == RUN_CONCLUSION_SKIPPED
+            || conclusion == RUN_CONCLUSION_NEUTRAL
+        {
+            continue;
+        }
+        total += 1;
+        if conclusion == RUN_CONCLUSION_SUCCESS {
+            success += 1;
+        }
+    }
+    Ok((total, success))
+}
+
 fn parse_contributions(out: &str, year: i32) -> Result<GhContributionCalendar, GhError> {
     let dto: ContributionsResponseDto = parse_json(out)?;
-    if !dto.errors.is_empty() {
-        let message = dto
-            .errors
-            .iter()
-            .map(|error| error.message.trim())
-            .filter(|message| !message.is_empty())
-            .collect::<Vec<_>>()
-            .join(GRAPHQL_ERROR_JOIN);
-        let message = if message.is_empty() {
-            ERR_GH_UNKNOWN.to_string()
-        } else {
-            message
-        };
-        return Err(classify_failure(message));
+    if let Some(err) = graphql_error(&dto.errors) {
+        return Err(err);
     }
     let Some(viewer) = dto.data.and_then(|data| data.viewer) else {
         return Err(GhError::Failed(ERR_CONTRIB_MISSING_DATA.to_string()));
@@ -1261,6 +1456,23 @@ pub async fn load_bootstrap() -> Result<GhRepo, GhError> {
 pub async fn load_contributions(year: i32) -> Result<GhContributionCalendar, GhError> {
     let out = run_gh(&contributions_args(year)).await?;
     parse_contributions(&out, year)
+}
+
+/// Repository-scoped overview shown on the Summary home: open PRs / issues,
+/// the most recent merge and the 7-day Actions success rate. Uses the same
+/// working directory as the Git module through `run_gh`.
+pub async fn load_repo_overview(name_with_owner: &str) -> Result<GhRepoOverview, GhError> {
+    let Some((owner, name)) = split_repo_name(name_with_owner) else {
+        return Err(GhError::Failed(ERR_OVERVIEW_BAD_REPO.to_string()));
+    };
+    let overview_args = repo_overview_args(owner, name);
+    let runs_args = actions_runs_args(name_with_owner);
+    let (overview_out, runs_out) = tokio::try_join!(run_gh(&overview_args), run_gh(&runs_args))?;
+    let mut overview = parse_repo_overview(&overview_out)?;
+    let (actions_total, actions_success) = summarize_actions_runs(&runs_out, Utc::now())?;
+    overview.actions_total = actions_total;
+    overview.actions_success = actions_success;
+    Ok(overview)
 }
 
 pub async fn load_pulls(filter: PullFilter) -> Result<Vec<GhPr>, GhError> {
@@ -1753,6 +1965,106 @@ mod tests {
         ));
         assert!(matches!(
             parse_contributions("not json", 2026).unwrap_err(),
+            GhError::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn test_repo_overview_args_and_parse() {
+        let args = repo_overview_args("octo", "demo");
+        assert_eq!(&args[0..2], ["api", "graphql"]);
+        assert_eq!(args[2], "-f");
+        assert!(args[3].starts_with("query=query {"));
+        assert!(args[3].contains("repository(owner: \"octo\", name: \"demo\")"));
+        assert!(args[3].contains("pullRequests(states: OPEN)"));
+        assert!(args[3].contains("issues(states: OPEN)"));
+        assert!(args[3].contains("pullRequests(states: MERGED"));
+        assert_eq!(split_repo_name("octo/demo"), Some(("octo", "demo")));
+        assert_eq!(split_repo_name("demo"), None);
+        assert_eq!(split_repo_name("/demo"), None);
+
+        assert_eq!(
+            actions_runs_args("octo/demo"),
+            ["api", "repos/octo/demo/actions/runs?per_page=100"]
+        );
+
+        let json = r#"{
+            "data": {
+                "repository": {
+                    "pullRequests": {"totalCount": 3},
+                    "issues": {"totalCount": 1},
+                    "merged": {"nodes": [
+                        {"number": 8, "title": "Old", "mergedAt": "2026-12-01T00:00:00Z"},
+                        {"number": 12, "title": "New", "mergedAt": "2026-12-30T10:00:00Z"},
+                        {"number": 13, "title": "Open", "mergedAt": null}
+                    ]}
+                }
+            }
+        }"#;
+        let overview = parse_repo_overview(json).unwrap();
+        assert_eq!(overview.open_pulls, 3);
+        assert_eq!(overview.open_issues, 1);
+        let merge = overview.last_merge.unwrap();
+        assert_eq!(merge.number, 12);
+        assert_eq!(merge.title, "New");
+        assert_eq!(merge.merged_at, "2026-12-30T10:00:00Z");
+
+        let empty = parse_repo_overview(
+            r#"{"data":{"repository":{"pullRequests":{"totalCount":0},"issues":{"totalCount":0},"merged":{"nodes":[]}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(empty.open_pulls, 0);
+        assert!(empty.last_merge.is_none());
+
+        assert!(matches!(
+            parse_repo_overview(r#"{"errors":[{"message":"Bad credentials"}]}"#).unwrap_err(),
+            GhError::NotAuthenticated(_)
+        ));
+        assert!(matches!(
+            parse_repo_overview(r#"{"data":{}}"#).unwrap_err(),
+            GhError::Failed(msg) if msg.contains("repository overview")
+        ));
+    }
+
+    #[test]
+    fn test_summarize_actions_runs_and_success_rate() {
+        let now = DateTime::parse_from_rfc3339("2026-12-31T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let json = r#"{"workflow_runs":[
+            {"status":"completed","conclusion":"success","created_at":"2026-12-30T00:00:00Z"},
+            {"status":"completed","conclusion":"failure","created_at":"2026-12-29T00:00:00Z"},
+            {"status":"completed","conclusion":"success","created_at":"2026-12-28T00:00:00Z"},
+            {"status":"completed","conclusion":"skipped","created_at":"2026-12-28T00:00:00Z"},
+            {"status":"completed","conclusion":"neutral","created_at":"2026-12-28T00:00:00Z"},
+            {"status":"completed","conclusion":"cancelled","created_at":"2026-12-27T00:00:00Z"},
+            {"status":"in_progress","conclusion":null,"created_at":"2026-12-30T00:00:00Z"},
+            {"status":"completed","conclusion":"success","created_at":"2026-12-01T00:00:00Z"},
+            {"status":"completed","conclusion":"success","created_at":"bad-date"}
+        ]}"#;
+        let (total, success) = summarize_actions_runs(json, now).unwrap();
+        assert_eq!(total, 4);
+        assert_eq!(success, 2);
+
+        let overview = GhRepoOverview {
+            actions_total: total,
+            actions_success: success,
+            ..GhRepoOverview::default()
+        };
+        assert_eq!(overview.actions_success_rate(), Some(50));
+
+        assert_eq!(
+            GhRepoOverview {
+                actions_total: 3,
+                actions_success: 2,
+                ..GhRepoOverview::default()
+            }
+            .actions_success_rate(),
+            Some(67)
+        );
+        assert_eq!(GhRepoOverview::default().actions_success_rate(), None);
+        assert!(matches!(
+            summarize_actions_runs("not json", now).unwrap_err(),
             GhError::Failed(_)
         ));
     }

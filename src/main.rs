@@ -5,6 +5,7 @@ mod cli_trace;
 mod click;
 mod config;
 mod editor;
+mod external_edit;
 mod modules;
 mod ocgen;
 mod session;

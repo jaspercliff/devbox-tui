@@ -1,7 +1,7 @@
 use super::*;
 use crate::modules::Module;
 use crate::modules::git::constants::*;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 use tokio::sync::mpsc;
 
@@ -17,6 +17,7 @@ fn module_with_detail(lines: usize) -> GitModule {
         log_mode: GitLogMode::List,
         focus: GitFocus::Detail,
         input_mode: GitInputMode::Normal,
+        external_edit: None,
         file_view: GitFileView::Diff,
         files: Vec::new(),
         file_state: ListState::default(),
@@ -95,6 +96,12 @@ fn module_with_detail(lines: usize) -> GitModule {
         stash_files_index: None,
         stash_include_untracked: false,
         conflict_hunk: 0,
+        conflict_pane: ConflictPane::Ours,
+        conflict_cursor: 0,
+        conflict_ours_dirty: false,
+        conflict_theirs_dirty: false,
+        conflict_undo: Vec::new(),
+        conflict_resolved: Vec::new(),
         pending_conflict_merge: false,
         repo_statuses: Vec::new(),
         remote_busy: None,
@@ -429,6 +436,110 @@ async fn test_files_commit_prompt_modal_uses_draft_and_rejects_empty() {
         }
         other => panic!("expected empty-message notification, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn test_ctrl_e_edits_commit_message_in_external_editor() {
+    use crate::action::Action;
+    let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
+    let mut m = module_with_detail(1);
+    m.sub_tab = GitSubTab::Files;
+    m.focus = GitFocus::Message;
+    m.commit_message = "draft".to_string();
+
+    m.handle_key(
+        KeyEvent::new(KeyCode::Char(KEY_OPEN_EDITOR), KeyModifiers::CONTROL),
+        &tx,
+    );
+    match rx.try_recv() {
+        Ok(Action::OpenCode { file, .. }) => assert!(file.ends_with(EDIT_FILE_COMMIT_MESSAGE)),
+        other => panic!("expected OpenCode, got {other:?}"),
+    }
+    let path = m.external_edit.as_ref().unwrap().edit.path().to_path_buf();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft\n");
+
+    std::fs::write(&path, "feat: edited\n\nbody\n").unwrap();
+    m.update(&Action::Tick, &tx);
+    assert_eq!(m.commit_message, "feat: edited\n\nbody");
+    match rx.try_recv() {
+        Ok(Action::Notify { message, is_error }) => {
+            assert_eq!(message, MSG_COMMIT_EDITOR_UPDATED);
+            assert!(!is_error);
+        }
+        other => panic!("expected notify, got {other:?}"),
+    }
+
+    // The `c` commit prompt modal shares the same key and stays open while
+    // the external editor owns the draft.
+    m.focus = GitFocus::List;
+    m.input_mode = GitInputMode::CommitPrompt {
+        buffer: "prompt draft".to_string(),
+    };
+    m.handle_key(
+        KeyEvent::new(KeyCode::Char(KEY_OPEN_EDITOR), KeyModifiers::CONTROL),
+        &tx,
+    );
+    assert!(matches!(rx.try_recv(), Ok(Action::OpenCode { .. })));
+    let path = m.external_edit.as_ref().unwrap().edit.path().to_path_buf();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "prompt draft\n");
+    std::fs::write(&path, "prompt edited\n").unwrap();
+    m.update(&Action::Tick, &tx);
+    match &m.input_mode {
+        GitInputMode::CommitPrompt { buffer } => assert_eq!(buffer, "prompt edited"),
+        other => panic!("expected commit prompt, got {other:?}"),
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::Notify {
+            is_error: false,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn test_ctrl_e_edits_conflict_pane_buffer_in_external_editor() {
+    use crate::action::Action;
+    use crate::modules::git::state::ConflictPane;
+    let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
+    let mut m = module_with_detail(1);
+    m.focus = GitFocus::Detail;
+    m.input_mode = GitInputMode::ConflictEdit {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        pane: ConflictPane::Ours,
+        buffer: "o-old".to_string(),
+    };
+
+    m.handle_key(
+        KeyEvent::new(KeyCode::Char(KEY_OPEN_EDITOR), KeyModifiers::CONTROL),
+        &tx,
+    );
+    match rx.try_recv() {
+        Ok(Action::OpenCode { file, .. }) => assert!(file.ends_with(EDIT_FILE_CONFLICT_PANE)),
+        other => panic!("expected OpenCode, got {other:?}"),
+    }
+    let path = m.external_edit.as_ref().unwrap().edit.path().to_path_buf();
+    std::fs::write(&path, "o-new\n").unwrap();
+    m.update(&Action::Tick, &tx);
+    match &m.input_mode {
+        GitInputMode::ConflictEdit { buffer, pane, .. } => {
+            assert_eq!(*pane, ConflictPane::Ours);
+            assert_eq!(buffer, "o-new");
+        }
+        other => panic!("expected conflict edit mode, got {other:?}"),
+    }
+    match rx.try_recv() {
+        Ok(Action::Notify { message, is_error }) => {
+            assert_eq!(message, MSG_CONFLICT_EDITOR_UPDATED);
+            assert!(!is_error);
+        }
+        other => panic!("expected notify, got {other:?}"),
+    }
+
+    // Esc cancels the modal and drops the session.
+    m.handle_key(KeyEvent::from(KeyCode::Esc), &tx);
+    assert!(m.external_edit.is_none());
+    assert_eq!(m.input_mode, GitInputMode::Normal);
 }
 
 const TREE_FILE_A: &str = "src/main.rs";
@@ -1654,6 +1765,504 @@ async fn test_conflict_choice_updates_middle_final_result_before_all_resolved() 
     m.handle_key(KeyEvent::from(KeyCode::Enter), &tx);
     assert!(m.conflict_sides.is_none());
     assert_eq!(m.conflict_hunk, 0);
+}
+
+#[tokio::test]
+async fn test_conflict_undo_restores_previous_hunk_choice() {
+    use crate::modules::git::compare::{ConflictSides, parse_conflict_hunks};
+    let (tx, mut rx) = mpsc::unbounded_channel::<crate::action::Action>();
+    let mut m = module_with_detail(1);
+    m.sub_tab = GitSubTab::Files;
+    m.focus = GitFocus::Detail;
+    let original = vec![
+        "<<<<<<< HEAD".to_string(),
+        "ours-1".to_string(),
+        "=======".to_string(),
+        "theirs-1".to_string(),
+        ">>>>>>> feat".to_string(),
+        "base".to_string(),
+        "<<<<<<< HEAD".to_string(),
+        "ours-2".to_string(),
+        "=======".to_string(),
+        "theirs-2".to_string(),
+        ">>>>>>> feat".to_string(),
+    ];
+    m.conflict_sides = Some(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["ours-1".to_string(), "ours-2".to_string()],
+        result: original.clone(),
+        theirs: vec!["theirs-1".to_string(), "theirs-2".to_string()],
+    });
+    m.recalc_detail_pages();
+
+    // u with an empty history keeps the conflict view intact and warns.
+    m.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert_eq!(m.conflict_sides.as_ref().unwrap().result, original);
+    match rx.try_recv().expect("expected nothing-to-undo notice") {
+        crate::action::Action::Notify { message, is_error } => {
+            assert!(!is_error);
+            assert_eq!(message, MSG_CONFLICT_NOTHING_TO_UNDO);
+        }
+        other => panic!("unexpected action: {other:?}"),
+    }
+
+    // Take left, then undo: markers and hunk selection come back.
+    m.handle_key(KeyEvent::from(KeyCode::Char('h')), &tx);
+    assert!(m.conflict_sides.as_ref().unwrap().result[0] == "ours-1");
+    assert_eq!(
+        parse_conflict_hunks(&m.conflict_sides.as_ref().unwrap().result).len(),
+        1
+    );
+    m.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    let restored = m.conflict_sides.as_ref().unwrap().result.clone();
+    assert_eq!(restored, original);
+    assert_eq!(parse_conflict_hunks(&restored).len(), 2);
+    assert_eq!(m.conflict_hunk, 0);
+
+    // Take right, then undo again; a second undo has nothing left.
+    m.handle_key(KeyEvent::from(KeyCode::Char('l')), &tx);
+    assert_eq!(m.conflict_sides.as_ref().unwrap().result[0], "theirs-1");
+    m.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert_eq!(m.conflict_sides.as_ref().unwrap().result, original);
+    m.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert_eq!(m.conflict_sides.as_ref().unwrap().result, original);
+    match rx
+        .try_recv()
+        .expect("expected second nothing-to-undo notice")
+    {
+        crate::action::Action::Notify { message, .. } => {
+            assert_eq!(message, MSG_CONFLICT_NOTHING_TO_UNDO);
+        }
+        other => panic!("unexpected action: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_conflict_undo_in_list_focus_does_not_unstage() {
+    use crate::modules::git::compare::ConflictSides;
+    let (tx, mut rx) = mpsc::unbounded_channel::<crate::action::Action>();
+    let mut m = module_with_detail(1);
+    m.sub_tab = GitSubTab::Files;
+    // Clicking a conflicted row leaves focus on the file list while the
+    // three-pane conflict view is still on screen; `u` must undo the conflict
+    // resolution there instead of running `git reset` on the whole repo.
+    m.focus = GitFocus::List;
+    let original = vec![
+        "<<<<<<< HEAD".to_string(),
+        "ours".to_string(),
+        "=======".to_string(),
+        "theirs".to_string(),
+        ">>>>>>> feat".to_string(),
+    ];
+    m.conflict_sides = Some(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["ours".to_string()],
+        result: vec!["ours".to_string()],
+        theirs: vec!["theirs".to_string()],
+    });
+    m.conflict_undo
+        .push(crate::modules::git::state::ConflictUndoState {
+            ours: vec!["ours".to_string()],
+            result: original.clone(),
+            theirs: vec!["theirs".to_string()],
+            hunk: 0,
+            ours_dirty: false,
+            theirs_dirty: false,
+            resolved: Vec::new(),
+        });
+    m.recalc_detail_pages();
+
+    m.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    let sides = m.conflict_sides.as_ref().expect("conflict view kept");
+    assert_eq!(sides.result, original);
+    assert_eq!(m.conflict_undo.len(), 0);
+    assert!(
+        rx.try_recv().is_err(),
+        "undo must not notify or spawn an op"
+    );
+}
+
+#[tokio::test]
+async fn test_conflict_v_key_no_longer_selects_lines() {
+    use crate::modules::git::compare::ConflictSides;
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::action::Action>();
+    let mut m = module_with_detail(1);
+    m.sub_tab = GitSubTab::Files;
+    m.focus = GitFocus::Detail;
+    let original = vec![
+        "<<<<<<< HEAD".to_string(),
+        "ours-a".to_string(),
+        "ours-b".to_string(),
+        "=======".to_string(),
+        "theirs-a".to_string(),
+        ">>>>>>> feat".to_string(),
+    ];
+    m.conflict_sides = Some(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["ours-a".to_string(), "ours-b".to_string()],
+        result: original.clone(),
+        theirs: vec!["theirs-a".to_string()],
+    });
+    m.recalc_detail_pages();
+
+    // `v` visual selection was removed: pressing it must leave the conflict
+    // view and the Final Result untouched, and `h` / `l` still take a side.
+    m.handle_key(KeyEvent::from(KeyCode::Char('v')), &tx);
+    assert_eq!(m.conflict_sides.as_ref().unwrap().result, original);
+    assert_eq!(m.focus, GitFocus::Detail);
+    m.handle_key(KeyEvent::from(KeyCode::Char('j')), &tx);
+    assert_eq!(m.conflict_cursor, 1);
+    m.handle_key(KeyEvent::from(KeyCode::Char('h')), &tx);
+    assert_eq!(
+        m.conflict_sides.as_ref().unwrap().result,
+        vec!["ours-a", "ours-b"]
+    );
+}
+
+#[tokio::test]
+async fn test_conflict_arrow_clicks_apply_ours_and_theirs_per_hunk() {
+    use crate::modules::git::click_kind;
+    use crate::modules::git::compare::ConflictSides;
+    use crate::modules::git::state::ConflictPane;
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::action::Action>();
+    let mut m = module_with_detail(1);
+    m.sub_tab = GitSubTab::Files;
+    m.focus = GitFocus::List;
+    m.conflict_sides = Some(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["o1".to_string(), "o2".to_string()],
+        result: vec![
+            "head".to_string(),
+            "<<<<<<< HEAD".to_string(),
+            "o1".to_string(),
+            "=======".to_string(),
+            "t1".to_string(),
+            ">>>>>>> feat".to_string(),
+            "mid".to_string(),
+            "<<<<<<< HEAD".to_string(),
+            "o2".to_string(),
+            "=======".to_string(),
+            "t2".to_string(),
+            ">>>>>>> feat".to_string(),
+        ],
+        theirs: vec!["t1".to_string(), "t2".to_string()],
+    });
+    m.recalc_detail_pages();
+
+    // Clicking the Ours arrow (side 0) on hunk #1 takes o1 from the left.
+    m.handle_click(click_kind::CONFLICT_APPLY, 0, 0, false, &tx);
+    assert_eq!(m.focus, GitFocus::Detail);
+    assert_eq!(m.conflict_pane, ConflictPane::Result);
+    assert_eq!(
+        m.conflict_sides.as_ref().unwrap().result,
+        vec![
+            "head",
+            "o1",
+            "mid",
+            "<<<<<<< HEAD",
+            "o2",
+            "=======",
+            "t2",
+            ">>>>>>> feat"
+        ]
+    );
+    // Clicking the Theirs arrow (side 1) on the remaining hunk takes t2.
+    m.handle_click(click_kind::CONFLICT_APPLY, 0, 1, false, &tx);
+    assert_eq!(
+        m.conflict_sides.as_ref().unwrap().result,
+        vec!["head", "o1", "mid", "t2"]
+    );
+
+    // Undo restores both picks step by step.
+    m.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert!(
+        m.conflict_sides
+            .as_ref()
+            .unwrap()
+            .result
+            .contains(&"<<<<<<< HEAD".to_string())
+    );
+    m.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert_eq!(
+        m.conflict_sides.as_ref().unwrap().result,
+        vec![
+            "head",
+            "<<<<<<< HEAD",
+            "o1",
+            "=======",
+            "t1",
+            ">>>>>>> feat",
+            "mid",
+            "<<<<<<< HEAD",
+            "o2",
+            "=======",
+            "t2",
+            ">>>>>>> feat"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_conflict_arrow_merges_both_sides_in_click_order() {
+    use crate::modules::git::click_kind;
+    use crate::modules::git::compare::ConflictSides;
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::action::Action>();
+    let mut m = module_with_detail(1);
+    m.sub_tab = GitSubTab::Files;
+    m.focus = GitFocus::List;
+    m.conflict_sides = Some(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["o1".to_string(), "o2".to_string()],
+        result: vec![
+            "head".to_string(),
+            "<<<<<<< HEAD".to_string(),
+            "o1".to_string(),
+            "=======".to_string(),
+            "t1".to_string(),
+            ">>>>>>> feat".to_string(),
+            "mid".to_string(),
+            "<<<<<<< HEAD".to_string(),
+            "o2".to_string(),
+            "=======".to_string(),
+            "t2".to_string(),
+            ">>>>>>> feat".to_string(),
+        ],
+        theirs: vec!["t1".to_string(), "t2".to_string()],
+    });
+    m.recalc_detail_pages();
+
+    // Hunk 1: click Ours first, then Theirs on the same resolved hunk -> both.
+    m.handle_click(click_kind::CONFLICT_APPLY, 0, 0, false, &tx);
+    m.handle_click(click_kind::CONFLICT_APPLY_RESOLVED, 0, 1, false, &tx);
+    assert_eq!(
+        m.conflict_sides.as_ref().unwrap().result,
+        vec![
+            "head",
+            "o1",
+            "t1",
+            "mid",
+            "<<<<<<< HEAD",
+            "o2",
+            "=======",
+            "t2",
+            ">>>>>>> feat"
+        ]
+    );
+
+    // Hunk 2: click Theirs first, then Ours -> Theirs then Ours.
+    m.handle_click(click_kind::CONFLICT_APPLY, 0, 1, false, &tx);
+    m.handle_click(click_kind::CONFLICT_APPLY_RESOLVED, 1, 0, false, &tx);
+    assert_eq!(
+        m.conflict_sides.as_ref().unwrap().result,
+        vec!["head", "o1", "t1", "mid", "t2", "o2"]
+    );
+
+    // Undo walks back one arrow toggle at a time.
+    m.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert_eq!(
+        m.conflict_sides.as_ref().unwrap().result,
+        vec!["head", "o1", "t1", "mid", "t2"]
+    );
+    m.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert_eq!(
+        m.conflict_sides.as_ref().unwrap().result,
+        vec![
+            "head",
+            "o1",
+            "t1",
+            "mid",
+            "<<<<<<< HEAD",
+            "o2",
+            "=======",
+            "t2",
+            ">>>>>>> feat"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_conflict_edit_all_three_panes() {
+    use crate::modules::git::compare::{ConflictSides, parse_conflict_hunks};
+    use crate::modules::git::state::ConflictPane;
+    let (tx, mut rx) = mpsc::unbounded_channel::<crate::action::Action>();
+    let mut m = module_with_detail(1);
+    m.sub_tab = GitSubTab::Files;
+    m.focus = GitFocus::Detail;
+    m.conflict_sides = Some(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["o-old".to_string()],
+        result: vec![
+            "<<<<<<< HEAD".to_string(),
+            "o-old".to_string(),
+            "=======".to_string(),
+            "t-old".to_string(),
+            ">>>>>>> feat".to_string(),
+        ],
+        theirs: vec!["t-old".to_string()],
+    });
+    m.recalc_detail_pages();
+
+    // `e` edits the focused pane: focus starts on Ours, save new text.
+    assert_eq!(m.conflict_pane, ConflictPane::Ours);
+    m.handle_key(KeyEvent::from(KeyCode::Char('e')), &tx);
+    match &mut m.input_mode {
+        GitInputMode::ConflictEdit { pane, buffer, .. } => {
+            assert_eq!(*pane, ConflictPane::Ours);
+            assert_eq!(buffer, "o-old");
+            *buffer = "o-new\no-extra".to_string();
+        }
+        other => panic!("expected conflict editor, got {other:?}"),
+    }
+    m.handle_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        &tx,
+    );
+    assert_eq!(m.input_mode, GitInputMode::Normal);
+    assert_eq!(
+        m.conflict_sides.as_ref().unwrap().ours,
+        vec!["o-new", "o-extra"]
+    );
+    assert!(m.conflict_ours_dirty);
+    assert!(!m.conflict_theirs_dirty);
+    assert_eq!(m.conflict_undo.len(), 1);
+    let notice = match rx.try_recv().expect("expected updated notice") {
+        crate::action::Action::Notify { message, .. } => message,
+        other => panic!("unexpected action: {other:?}"),
+    };
+    assert_eq!(
+        notice,
+        format!("{}{}", CMP_TITLE_OURS, MSG_CONFLICT_EDIT_UPDATED_SUFFIX)
+    );
+
+    // Edit the Theirs pane from the focused side.
+    m.cycle_conflict_pane(false);
+    assert_eq!(m.conflict_pane, ConflictPane::Theirs);
+    m.handle_key(KeyEvent::from(KeyCode::Char('e')), &tx);
+    if let GitInputMode::ConflictEdit { pane, buffer, .. } = &mut m.input_mode {
+        assert_eq!(*pane, ConflictPane::Theirs);
+        *buffer = "t-new".to_string();
+    }
+    m.handle_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        &tx,
+    );
+    assert_eq!(m.conflict_sides.as_ref().unwrap().theirs, vec!["t-new"]);
+    assert!(m.conflict_theirs_dirty);
+
+    // Edit Final Result: the remaining conflict marker can be removed by hand.
+    m.cycle_conflict_pane(false);
+    assert_eq!(m.conflict_pane, ConflictPane::Result);
+    m.handle_key(KeyEvent::from(KeyCode::Char('e')), &tx);
+    if let GitInputMode::ConflictEdit { pane, buffer, .. } = &mut m.input_mode {
+        assert_eq!(*pane, ConflictPane::Result);
+        *buffer = "merged".to_string();
+    }
+    m.handle_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        &tx,
+    );
+    let sides = m.conflict_sides.as_ref().unwrap();
+    assert_eq!(sides.result, vec!["merged"]);
+    assert!(parse_conflict_hunks(&sides.result).is_empty());
+
+    // A background refresh must not overwrite edited Ours / Theirs panes.
+    m.refresh_conflict_sides(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["o-index".to_string()],
+        result: vec!["on-disk".to_string()],
+        theirs: vec!["t-index".to_string()],
+    });
+    let sides = m.conflict_sides.as_ref().unwrap();
+    assert_eq!(sides.ours, vec!["o-new", "o-extra"]);
+    assert_eq!(sides.theirs, vec!["t-new"]);
+    assert_eq!(sides.result, vec!["merged"]);
+}
+
+#[tokio::test]
+async fn test_conflict_click_selects_result_pane_and_hunk() {
+    use crate::modules::git::click_kind;
+    use crate::modules::git::compare::ConflictSides;
+    use crate::modules::git::state::ConflictPane;
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::action::Action>();
+    let mut m = module_with_detail(1);
+    m.sub_tab = GitSubTab::Files;
+    m.focus = GitFocus::List;
+    m.conflict_sides = Some(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["o1".to_string(), "o2".to_string()],
+        result: vec![
+            "head".to_string(),
+            "<<<<<<< HEAD".to_string(),
+            "o1".to_string(),
+            "=======".to_string(),
+            "t1".to_string(),
+            ">>>>>>> feat".to_string(),
+            "mid".to_string(),
+            "<<<<<<< HEAD".to_string(),
+            "o2".to_string(),
+            "=======".to_string(),
+            "t2".to_string(),
+            ">>>>>>> feat".to_string(),
+        ],
+        theirs: vec!["t1".to_string(), "t2".to_string()],
+    });
+    m.recalc_detail_pages();
+
+    // Clicking line 9 of the Result pane (second conflict block) focuses the
+    // detail pane, selects the Result pane and targets hunk #2.
+    m.handle_click(click_kind::CONFLICT_LINE, 1, 9, false, &tx);
+    assert_eq!(m.focus, GitFocus::Detail);
+    assert_eq!(m.conflict_pane, ConflictPane::Result);
+    assert_eq!(m.conflict_cursor, 9);
+    assert_eq!(m.conflict_hunk, 1);
+    m.handle_key(KeyEvent::from(KeyCode::Char('h')), &tx);
+    let result = &m.conflict_sides.as_ref().unwrap().result;
+    assert_eq!(result[7], "o2");
+    assert!(result.contains(&"<<<<<<< HEAD".to_string()));
+}
+
+#[tokio::test]
+async fn test_conflict_reload_keeps_in_progress_result() {
+    use crate::modules::git::compare::ConflictSides;
+    use crate::modules::git::state::ConflictPane;
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::action::Action>();
+    let mut m = module_with_detail(1);
+    m.sub_tab = GitSubTab::Files;
+    m.focus = GitFocus::Detail;
+    let original = vec![
+        "<<<<<<< HEAD".to_string(),
+        "ours".to_string(),
+        "=======".to_string(),
+        "theirs".to_string(),
+        ">>>>>>> feat".to_string(),
+        "tail".to_string(),
+    ];
+    m.conflict_sides = Some(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["ours".to_string()],
+        result: original.clone(),
+        theirs: vec!["theirs".to_string()],
+    });
+    m.recalc_detail_pages();
+    m.handle_key(KeyEvent::from(KeyCode::Char('h')), &tx);
+    let resolved = m.conflict_sides.as_ref().unwrap().result.clone();
+    assert_eq!(resolved, vec!["ours", "tail"]);
+    m.conflict_pane = ConflictPane::Result;
+    m.conflict_cursor = 1;
+
+    // A refresh re-reads Ours / Theirs from the index and returns the original
+    // markers as the on-disk Result; the in-progress resolution must survive.
+    m.refresh_conflict_sides(ConflictSides {
+        path: "/xdeck-missing-dir/a.txt".to_string(),
+        ours: vec!["ours".to_string()],
+        result: original,
+        theirs: vec!["theirs-v2".to_string()],
+    });
+    let sides = m.conflict_sides.as_ref().expect("conflict view kept");
+    assert_eq!(sides.result, resolved);
+    assert_eq!(sides.theirs, vec!["theirs-v2"]);
+    assert_eq!(m.conflict_pane, ConflictPane::Result);
+    assert_eq!(m.conflict_undo.len(), 1);
 }
 
 #[tokio::test]

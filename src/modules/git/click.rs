@@ -4,7 +4,9 @@ use tokio::sync::mpsc;
 use crate::action::Action;
 use crate::modules::Module;
 use crate::modules::git::constants::*;
-use crate::modules::git::state::{GitFocus, GitInputMode, GitModule, GitSubTab, click_kind::*};
+use crate::modules::git::state::{
+    ConflictPane, GitFocus, GitInputMode, GitModule, GitSubTab, click_kind::*,
+};
 
 impl GitModule {
     pub(crate) fn handle_click_event(
@@ -202,6 +204,27 @@ impl GitModule {
                 }
                 self.focus = GitFocus::Detail;
                 self.select_commit_file(a as usize);
+            }
+            CONFLICT_LINE => {
+                if !is_normal || self.sub_tab != GitSubTab::Files || self.conflict_sides.is_none() {
+                    return;
+                }
+                let Some(pane) = ConflictPane::from_index(a) else {
+                    return;
+                };
+                self.select_conflict_row(pane, b as usize);
+            }
+            CONFLICT_APPLY => {
+                if !is_normal || self.sub_tab != GitSubTab::Files || self.conflict_sides.is_none() {
+                    return;
+                }
+                self.apply_conflict_arrow(a as usize, b);
+            }
+            CONFLICT_APPLY_RESOLVED => {
+                if !is_normal || self.sub_tab != GitSubTab::Files || self.conflict_sides.is_none() {
+                    return;
+                }
+                self.apply_resolved_conflict_arrow(a as usize, b);
             }
             COMMIT_BOX => {
                 if !is_normal || self.sub_tab != GitSubTab::Files {

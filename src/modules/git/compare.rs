@@ -441,6 +441,79 @@ pub enum ConflictChoice {
     Both,
 }
 
+/// One side of a conflict hunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictSide {
+    Ours,
+    Theirs,
+}
+
+/// Sides of a conflict hunk merged into the Final Result, in apply order.
+/// Both sides can be applied at once: clicking `→` then `←` merges Ours then
+/// Theirs; clicking `←` then `→` merges Theirs then Ours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AppliedSides {
+    first: Option<ConflictSide>,
+    second: Option<ConflictSide>,
+}
+
+impl AppliedSides {
+    pub fn single(side: ConflictSide) -> Self {
+        Self {
+            first: Some(side),
+            second: None,
+        }
+    }
+
+    pub fn both_ours_first() -> Self {
+        Self {
+            first: Some(ConflictSide::Ours),
+            second: Some(ConflictSide::Theirs),
+        }
+    }
+
+    pub fn has(self, side: ConflictSide) -> bool {
+        self.first == Some(side) || self.second == Some(side)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.first.is_none()
+    }
+
+    /// Add `side` when absent; remove it when present, keeping the remaining
+    /// side (and its order) applied.
+    pub fn toggle(self, side: ConflictSide) -> Self {
+        match (self.first, self.second) {
+            (Some(first), Some(second)) if first == side => Self {
+                first: Some(second),
+                second: None,
+            },
+            (Some(first), Some(_)) => Self {
+                first: Some(first),
+                second: None,
+            },
+            (Some(first), None) if first == side => Self::default(),
+            (Some(first), None) => Self {
+                first: Some(first),
+                second: Some(side),
+            },
+            _ => Self::single(side),
+        }
+    }
+
+    /// Replacement lines for `hunk` built from the applied sides in order.
+    pub fn lines(self, hunk: &ConflictHunk) -> Vec<String> {
+        let mut out = Vec::new();
+        for side in [self.first, self.second].into_iter().flatten() {
+            match side {
+                ConflictSide::Ours => out.extend(hunk.ours.iter().cloned()),
+                ConflictSide::Theirs => out.extend(hunk.theirs.iter().cloned()),
+            }
+        }
+        out
+    }
+}
+
 pub fn parse_conflict_hunks(lines: &[String]) -> Vec<ConflictHunk> {
     let mut hunks = Vec::new();
     let mut i = 0usize;
@@ -501,9 +574,19 @@ pub fn resolve_conflict_hunk(
             both
         }
     };
+    replace_conflict_hunk(lines, hunk, &replacement)
+}
+
+/// Replace one conflict block in `lines` with arbitrary lines (used when the
+/// user hand-picks lines from the Ours / Theirs panes).
+pub fn replace_conflict_hunk(
+    lines: &[String],
+    hunk: &ConflictHunk,
+    replacement: &[String],
+) -> Vec<String> {
     let mut out = Vec::with_capacity(lines.len());
     out.extend_from_slice(&lines[..hunk.start]);
-    out.extend(replacement);
+    out.extend_from_slice(replacement);
     out.extend_from_slice(&lines[hunk.end + 1..]);
     out
 }
@@ -913,6 +996,30 @@ tail
         let both = resolve_conflict_hunk(&lines, hunk, ConflictChoice::Both);
         assert_eq!(&both[..4], &["header", "ours-1", "theirs-1", "middle"]);
         assert_eq!(parse_conflict_hunks(&both).len(), 1);
+    }
+
+    #[test]
+    fn test_replace_conflict_hunk_with_hand_picked_lines() {
+        let lines = two_hunk_lines();
+        let hunk = &parse_conflict_hunks(&lines)[0];
+        let picked = vec!["picked-a".to_string(), "picked-b".to_string()];
+        let replaced = replace_conflict_hunk(&lines, hunk, &picked);
+        assert_eq!(
+            replaced,
+            vec![
+                "header",
+                "picked-a",
+                "picked-b",
+                "middle",
+                "<<<<<<< HEAD",
+                "ours-2",
+                "=======",
+                "theirs-2",
+                ">>>>>>> feat",
+                "tail"
+            ]
+        );
+        assert_eq!(parse_conflict_hunks(&replaced).len(), 1);
     }
 
     #[test]

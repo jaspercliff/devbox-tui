@@ -1,5 +1,9 @@
 use super::*;
 
+const MSG_NO_COMPOSE_PROJECT: &str = "No compose project selected";
+const MSG_NO_COMPOSE_CONFIG: &str = "No compose config file for this project";
+const MSG_COMPOSE_CONFIG_MISSING: &str = "Compose config file not found: ";
+
 impl DockerModule {
     pub(super) fn open_compose_tab(&mut self, tx: &mpsc::UnboundedSender<Action>) {
         self.sub_tab = DockerSubTab::Compose;
@@ -34,6 +38,38 @@ impl DockerModule {
         self.stop_compose_logs();
         self.active_compose_project = Some(project.name.clone());
         self.start_compose_action(ComposeAction::Logs, tx);
+    }
+
+    /// Open the selected compose project's `index`-th config file in the
+    /// external editor (`$EDITOR` / host Neovim), matching Git's open-file flow.
+    pub(super) fn open_compose_config(&self, index: usize, tx: &mpsc::UnboundedSender<Action>) {
+        let Some(project) = self.selected_compose_project() else {
+            let _ = tx.send(Action::Notify {
+                message: MSG_NO_COMPOSE_PROJECT.to_string(),
+                is_error: true,
+            });
+            return;
+        };
+        let Some(path) = project.config_files.get(index) else {
+            let _ = tx.send(Action::Notify {
+                message: MSG_NO_COMPOSE_CONFIG.to_string(),
+                is_error: true,
+            });
+            return;
+        };
+        if !path.is_file() {
+            let _ = tx.send(Action::Notify {
+                message: format!("{MSG_COMPOSE_CONFIG_MISSING}{}", path.display()),
+                is_error: true,
+            });
+            return;
+        }
+        let _ = tx.send(Action::OpenCode {
+            file: path.to_string_lossy().into_owned(),
+            line: None,
+            symbol: None,
+            reload_git: false,
+        });
     }
 
     pub(super) fn confirm_compose_down(&mut self, tx: &mpsc::UnboundedSender<Action>) {

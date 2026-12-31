@@ -199,18 +199,6 @@ fn with_parent(entries: Vec<TransferEntry>) -> Vec<TransferEntry> {
     result
 }
 
-pub fn build_transfer_args(alias: &str, remote_cmd: &str) -> Vec<String> {
-    vec![
-        SSH_FLAG_NO_TTY.to_string(),
-        SSH_FLAG_OPTION.to_string(),
-        SSH_OPTION_BATCH_MODE.to_string(),
-        SSH_FLAG_OPTION.to_string(),
-        SSH_OPTION_CONNECT_TIMEOUT.to_string(),
-        alias.to_string(),
-        remote_cmd.to_string(),
-    ]
-}
-
 pub fn spawn_remote_home(alias: &str, tx: &mpsc::UnboundedSender<Action>) {
     let alias = match client::validate_alias(alias) {
         Ok(alias) => alias,
@@ -226,7 +214,7 @@ pub fn spawn_remote_home(alias: &str, tx: &mpsc::UnboundedSender<Action>) {
     tokio::spawn(async move {
         let result = async {
             let output = Command::new(SSH_BIN)
-                .args(client::build_command_args(&alias, REMOTE_PWD_CMD))
+                .args(client::runtime_command_args(&alias, REMOTE_PWD_CMD))
                 .output()
                 .await
                 .map_err(|e| format!("{MSG_SSH_TRANSFER_NOT_FOUND}: {e}"))?;
@@ -275,7 +263,7 @@ pub fn spawn_dir_load(
                 let result = async {
                     let cmd = format!("cd {} && {REMOTE_LIST_CMD}", shell_quote(&path));
                     let output = Command::new(SSH_BIN)
-                        .args(client::build_command_args(&alias, &cmd))
+                        .args(client::runtime_command_args(&alias, &cmd))
                         .output()
                         .await
                         .map_err(|e| format!("{MSG_SSH_TRANSFER_NOT_FOUND}: {e}"))?;
@@ -552,7 +540,7 @@ fn spawn_upload(state: &TransferState, files: Vec<String>, tx: &mpsc::UnboundedS
             };
             let remote_cmd = format!("{REMOTE_UPLOAD_CMD_PREFIX}{}", shell_quote(&remote_file));
             let mut child = match Command::new(SSH_BIN)
-                .args(build_transfer_args(&alias, &remote_cmd))
+                .args(client::runtime_transfer_args(&alias, &remote_cmd))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -723,7 +711,7 @@ fn spawn_download(state: &TransferState, files: Vec<String>, tx: &mpsc::Unbounde
             };
             let remote_cmd = format!("{REMOTE_DOWNLOAD_CMD_PREFIX}{}", shell_quote(&remote_file));
             let mut child = match Command::new(SSH_BIN)
-                .args(build_transfer_args(&alias, &remote_cmd))
+                .args(client::runtime_transfer_args(&alias, &remote_cmd))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())

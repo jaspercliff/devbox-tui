@@ -7,7 +7,7 @@ use crate::modules::Module;
 use crate::modules::git::client::{GitCommitItem, GitStatusItem, LogRefSide};
 use crate::modules::git::compare::ConflictSides;
 use crate::modules::git::constants::*;
-use crate::modules::git::state::{GitInputMode, GitLogMode, GitModule, GitSubTab};
+use crate::modules::git::state::{GitFocus, GitInputMode, GitLogMode, GitModule, GitSubTab};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 const SAMPLE_DIFF: &str = "\
@@ -865,10 +865,11 @@ async fn test_render_viewer_modal_and_conflict_edit_modal() {
 
     module.input_mode = GitInputMode::ConflictEdit {
         path: FILE_MAIN.to_string(),
+        pane: crate::modules::git::state::ConflictPane::Result,
         buffer: OURS_LINE.to_string(),
     };
     let text = render_lines(&mut module).join("\n");
-    assert!(text.contains(TITLE_CONFLICT_EDIT.trim()));
+    assert!(text.contains(TITLE_CONFLICT_EDIT_RESULT.trim()));
     assert!(text.contains(OURS_LINE));
 }
 
@@ -1059,6 +1060,343 @@ async fn test_render_conflict_middle_final_result_and_hint() {
     assert!(text.contains(final_line));
     assert!(text.contains(CMP_CONFLICT_KEY_HINT.trim()));
     assert!(!text.contains(CMP_CONFLICT_MARK_OURS));
+}
+
+#[tokio::test]
+async fn test_click_conflict_pane_places_cursor() {
+    use crate::modules::git::click_kind;
+    use crate::modules::git::state::ConflictPane;
+    let (tx, _rx) = mpsc::unbounded_channel::<Action>();
+    let mut module = demo_module();
+    module.sub_tab = GitSubTab::Files;
+    // A click on the file row leaves focus on the list; the conflict view is
+    // still displayed and its lines must react to clicks.
+    module.focus = GitFocus::List;
+    module.conflict_sides = Some(ConflictSides {
+        path: FILE_MAIN.to_string(),
+        ours: vec![
+            OURS_LINE.to_string(),
+            RESULT_LINE.to_string(),
+            THEIRS_LINE.to_string(),
+        ],
+        result: vec![
+            "<<<<<<< HEAD".to_string(),
+            OURS_LINE.to_string(),
+            "=======".to_string(),
+            THEIRS_LINE.to_string(),
+            ">>>>>>> feat".to_string(),
+        ],
+        theirs: vec![
+            THEIRS_LINE.to_string(),
+            OURS_LINE.to_string(),
+            RESULT_LINE.to_string(),
+        ],
+    });
+    module.recalc_detail_pages();
+    let lines = render_lines(&mut module);
+    assert!(lines.join("\n").contains(CMP_TITLE_THEIRS.trim()));
+
+    // Locate the registered hit for Theirs line row 1 on the rendered screen.
+    let (hit_x, hit_y) = (0..TERM_WIDTH)
+        .flat_map(|x| (0..TERM_HEIGHT).map(move |y| (x, y)))
+        .find(|&(x, y)| {
+            crate::click::hit(x, y)
+                == Some(crate::click::Click::Module(click_kind::CONFLICT_LINE, 2, 1))
+        })
+        .expect("theirs line row should be clickable");
+
+    module.handle_click(click_kind::CONFLICT_LINE, 2, 1, false, &tx);
+    assert_eq!(module.focus, GitFocus::Detail);
+    assert_eq!(module.conflict_pane, ConflictPane::Theirs);
+    assert_eq!(module.conflict_cursor, 1);
+    assert!(hit_x < TERM_WIDTH && hit_y < TERM_HEIGHT);
+
+    // `v` no longer starts a line selection; `h` still takes Ours for the
+    // active conflict hunk.
+    module.handle_key(KeyEvent::from(KeyCode::Char('v')), &tx);
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![
+            "<<<<<<< HEAD".to_string(),
+            OURS_LINE.to_string(),
+            "=======".to_string(),
+            THEIRS_LINE.to_string(),
+            ">>>>>>> feat".to_string()
+        ]
+    );
+    module.handle_key(KeyEvent::from(KeyCode::Char('h')), &tx);
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![OURS_LINE.to_string()]
+    );
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(CMP_TITLE_CONFLICT));
+}
+
+#[tokio::test]
+async fn test_render_conflict_arrows_apply_hunks_by_click() {
+    use crate::modules::git::click_kind;
+    let (tx, _rx) = mpsc::unbounded_channel::<Action>();
+    let mut module = demo_module();
+    module.sub_tab = GitSubTab::Files;
+    module.focus = GitFocus::Detail;
+    let second_theirs = "theirs second";
+    module.conflict_sides = Some(ConflictSides {
+        path: FILE_MAIN.to_string(),
+        ours: vec![OURS_LINE.to_string(), RESULT_LINE.to_string()],
+        result: vec![
+            "<<<<<<< HEAD".to_string(),
+            OURS_LINE.to_string(),
+            "=======".to_string(),
+            THEIRS_LINE.to_string(),
+            ">>>>>>> feat".to_string(),
+            "middle".to_string(),
+            "<<<<<<< HEAD".to_string(),
+            RESULT_LINE.to_string(),
+            "=======".to_string(),
+            second_theirs.to_string(),
+            ">>>>>>> feat".to_string(),
+        ],
+        theirs: vec![THEIRS_LINE.to_string(), second_theirs.to_string()],
+    });
+    module.recalc_detail_pages();
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(CMP_CONFLICT_APPLY_OURS));
+    assert!(text.contains(CMP_CONFLICT_APPLY_THEIRS));
+    assert!(text.contains(CMP_CONFLICT_KEY_HINT.trim()));
+    let arrow_rows: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(CMP_CONFLICT_APPLY_OURS))
+        .collect();
+    assert_eq!(arrow_rows.len(), 2, "one arrow row per conflict hunk");
+    assert!(arrow_rows.iter().all(|line| {
+        line.contains(CMP_CONFLICT_MARK_OURS) && line.contains(CMP_CONFLICT_APPLY_THEIRS)
+    }));
+    assert!(
+        !text.contains(&format!(
+            "{CMP_CONFLICT_APPLY_OURS}{CMP_CONFLICT_APPLY_THEIRS}"
+        )),
+        "arrows must sit on the result pane borders, not inside the code"
+    );
+
+    let find_hit = |kind: u16, hunk: u16, side: u16| {
+        (0..TERM_WIDTH)
+            .flat_map(|x| (0..TERM_HEIGHT).map(move |y| (x, y)))
+            .find(|&(x, y)| {
+                crate::click::hit(x, y) == Some(crate::click::Click::Module(kind, hunk, side))
+            })
+    };
+    let ours_hit = find_hit(click_kind::CONFLICT_APPLY, 0, CONFLICT_SIDE_OURS)
+        .expect("ours arrow on hunk 1 should be clickable");
+    let theirs_hit = find_hit(click_kind::CONFLICT_APPLY, 1, CONFLICT_SIDE_THEIRS)
+        .expect("theirs arrow on hunk 2 should be clickable");
+    assert!(ours_hit.0 < theirs_hit.0 || ours_hit.1 != theirs_hit.1);
+
+    // Click Ours arrow on hunk 1, then Theirs arrow on the remaining hunk.
+    module.handle_click(
+        click_kind::CONFLICT_APPLY,
+        0,
+        CONFLICT_SIDE_OURS,
+        false,
+        &tx,
+    );
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![
+            OURS_LINE.to_string(),
+            "middle".to_string(),
+            "<<<<<<< HEAD".to_string(),
+            RESULT_LINE.to_string(),
+            "=======".to_string(),
+            second_theirs.to_string(),
+            ">>>>>>> feat".to_string()
+        ]
+    );
+    render_lines(&mut module);
+    module.handle_click(
+        click_kind::CONFLICT_APPLY,
+        0,
+        CONFLICT_SIDE_THEIRS,
+        false,
+        &tx,
+    );
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![
+            OURS_LINE.to_string(),
+            "middle".to_string(),
+            second_theirs.to_string()
+        ]
+    );
+    let text = render_lines(&mut module).join("\n");
+    let resolved_arrow_rows = text
+        .lines()
+        .filter(|line| line.contains(CMP_CONFLICT_APPLY_OURS))
+        .count();
+    assert_eq!(
+        resolved_arrow_rows, 2,
+        "resolved hunks keep their side arrows for switching"
+    );
+}
+
+#[tokio::test]
+async fn test_resolved_conflict_hunk_keeps_arrows_and_merges_both_sides() {
+    use crate::modules::git::click_kind;
+    let (tx, _rx) = mpsc::unbounded_channel::<Action>();
+    let mut module = demo_module();
+    module.sub_tab = GitSubTab::Files;
+    module.focus = GitFocus::Detail;
+    module.conflict_sides = Some(ConflictSides {
+        path: FILE_MAIN.to_string(),
+        ours: vec![OURS_LINE.to_string()],
+        result: vec![
+            "<<<<<<< HEAD".to_string(),
+            OURS_LINE.to_string(),
+            "=======".to_string(),
+            THEIRS_LINE.to_string(),
+            ">>>>>>> feat".to_string(),
+        ],
+        theirs: vec![THEIRS_LINE.to_string()],
+    });
+    module.recalc_detail_pages();
+    render_lines(&mut module);
+    module.handle_click(
+        click_kind::CONFLICT_APPLY,
+        0,
+        CONFLICT_SIDE_OURS,
+        false,
+        &tx,
+    );
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![OURS_LINE.to_string()]
+    );
+
+    // The resolved hunk still renders both arrows and the right arrow stays
+    // clickable to merge Theirs on top of Ours without undo.
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(CMP_CONFLICT_APPLY_OURS));
+    assert!(text.contains(CMP_CONFLICT_APPLY_THEIRS));
+    let theirs_hit = (0..TERM_WIDTH)
+        .flat_map(|x| (0..TERM_HEIGHT).map(move |y| (x, y)))
+        .find(|&(x, y)| {
+            crate::click::hit(x, y)
+                == Some(crate::click::Click::Module(
+                    click_kind::CONFLICT_APPLY_RESOLVED,
+                    0,
+                    CONFLICT_SIDE_THEIRS,
+                ))
+        })
+        .expect("resolved hunk keeps a clickable theirs arrow");
+    assert!(theirs_hit.0 < TERM_WIDTH && theirs_hit.1 < TERM_HEIGHT);
+
+    // Clicking the other side keeps both sides (Ours first, then Theirs).
+    module.handle_click(
+        click_kind::CONFLICT_APPLY_RESOLVED,
+        0,
+        CONFLICT_SIDE_THEIRS,
+        false,
+        &tx,
+    );
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![OURS_LINE.to_string(), THEIRS_LINE.to_string()]
+    );
+    let text = render_lines(&mut module).join("\n");
+    assert!(text.contains(CMP_CONFLICT_APPLY_OURS));
+    assert!(text.contains(CMP_CONFLICT_APPLY_THEIRS));
+
+    // Clicking an applied side again removes only that side.
+    module.handle_click(
+        click_kind::CONFLICT_APPLY_RESOLVED,
+        0,
+        CONFLICT_SIDE_OURS,
+        false,
+        &tx,
+    );
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![THEIRS_LINE.to_string()]
+    );
+
+    // Clicking the remaining side off restores the unresolved conflict block.
+    module.handle_click(
+        click_kind::CONFLICT_APPLY_RESOLVED,
+        0,
+        CONFLICT_SIDE_THEIRS,
+        false,
+        &tx,
+    );
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![
+            "<<<<<<< HEAD".to_string(),
+            OURS_LINE.to_string(),
+            "=======".to_string(),
+            THEIRS_LINE.to_string(),
+            ">>>>>>> feat".to_string(),
+        ]
+    );
+
+    // `u` walks back through each toggle.
+    module.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![THEIRS_LINE.to_string()]
+    );
+    module.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![OURS_LINE.to_string(), THEIRS_LINE.to_string()]
+    );
+    module.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    assert_eq!(
+        module.conflict_sides.as_ref().unwrap().result,
+        vec![OURS_LINE.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn test_render_conflict_stays_three_pane_after_undo() {
+    let (tx, _rx) = mpsc::unbounded_channel::<Action>();
+    let mut module = demo_module();
+    module.sub_tab = GitSubTab::Files;
+    module.focus = GitFocus::Detail;
+    let ours = vec![OURS_LINE.to_string()];
+    let theirs = vec![THEIRS_LINE.to_string()];
+    let original = vec![
+        "<<<<<<< HEAD".to_string(),
+        OURS_LINE.to_string(),
+        "=======".to_string(),
+        THEIRS_LINE.to_string(),
+        ">>>>>>> feat".to_string(),
+    ];
+    module.conflict_sides = Some(ConflictSides {
+        path: FILE_MAIN.to_string(),
+        ours: ours.clone(),
+        result: original,
+        theirs: theirs.clone(),
+    });
+    module.recalc_detail_pages();
+    let before = render_lines(&mut module).join("\n");
+    assert!(before.contains(CMP_TITLE_CONFLICT));
+
+    // Resolve the only hunk, then undo: the screen must fall back to the
+    // three-pane conflict view instead of the plain side-by-side comparison.
+    module.handle_key(KeyEvent::from(KeyCode::Char('h')), &tx);
+    let resolved = render_lines(&mut module).join("\n");
+    assert!(resolved.contains(CMP_TITLE_CONFLICT));
+    assert!(resolved.contains(CMP_CONFLICT_READY_LABEL.trim()));
+    module.handle_key(KeyEvent::from(KeyCode::Char('u')), &tx);
+    let after_undo = render_lines(&mut module).join("\n");
+    assert!(after_undo.contains(CMP_TITLE_CONFLICT));
+    assert!(after_undo.contains(CMP_TITLE_OURS.trim()));
+    assert!(after_undo.contains(CMP_TITLE_THEIRS.trim()));
+    assert!(!after_undo.contains(CMP_TITLE_COMPARE));
+    let sides = module.conflict_sides.as_ref().expect("conflict view kept");
+    assert_eq!(sides.result.len(), 5);
+    assert_eq!(sides.ours, ours);
+    assert_eq!(sides.theirs, theirs);
 }
 
 #[tokio::test]

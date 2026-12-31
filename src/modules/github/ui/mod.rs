@@ -33,7 +33,15 @@ pub fn render_github(module: &mut GitHubModule, frame: &mut Frame, area: Rect) {
     } else if module.repo.is_none() {
         render_bootstrapping(module, frame, chunks[1]);
     } else if module.sub_tab == GitHubTab::Summary {
-        contributions::render_contributions(module, frame, chunks[1]);
+        let summary = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(0),
+                Constraint::Length(OVERVIEW_PANEL_HEIGHT),
+            ])
+            .split(chunks[1]);
+        contributions::render_contributions(module, frame, summary[0]);
+        contributions::render_repo_overview(module, frame, summary[1]);
     } else {
         let body = Layout::default()
             .direction(Direction::Horizontal)

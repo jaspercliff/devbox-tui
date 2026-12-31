@@ -7,9 +7,10 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 
-use super::super::client::{GhContributionCalendar, GhContributionDay};
+use super::super::client::{GhContributionCalendar, GhContributionDay, GhRepoOverview};
 use super::super::constants::*;
 use super::super::state::{GitHubModule, click_kind};
+use super::text::{sanitize_inline, truncate_inline};
 use crate::click::{self, Click};
 use crate::theme;
 
@@ -291,6 +292,73 @@ fn format_contribution_date(raw: &str) -> String {
         .replace(PH_MONTH, month)
         .replace(PH_DAY, &date.day().to_string())
         .replace(PH_YEAR, &date.year().to_string())
+}
+
+pub(super) fn render_repo_overview(module: &GitHubModule, frame: &mut Frame, area: Rect) {
+    let block = theme::panel_block(false).title(panel_title(PANE_TITLE_REPO_OVERVIEW));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    if let Some(err) = &module.overview_error {
+        let text = format!("{OVERVIEW_ERROR_PREFIX}{err}");
+        frame.render_widget(
+            Paragraph::new(Span::styled(text, Style::default().fg(theme::red())))
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    }
+    let (text, style) = match &module.overview {
+        Some(overview) => (overview_line(overview), Style::default().fg(theme::fg())),
+        None if module.overview_loading => {
+            let spinner = SPINNER_FRAMES[module.spinner_frame % SPINNER_FRAMES.len()];
+            (
+                format!("{spinner}{OVERVIEW_LOADING}"),
+                Style::default().fg(theme::fg_muted()),
+            )
+        }
+        None => (
+            OVERVIEW_EMPTY.to_string(),
+            Style::default().fg(theme::fg_muted()),
+        ),
+    };
+    frame.render_widget(Paragraph::new(Span::styled(text, style)), inner);
+}
+
+fn overview_line(overview: &GhRepoOverview) -> String {
+    let actions = match overview.actions_success_rate() {
+        Some(rate) => OVERVIEW_ACTIONS_FORMAT
+            .replace(PH_RATE, &rate.to_string())
+            .replace(PH_SUCCESS, &overview.actions_success.to_string())
+            .replace(PH_TOTAL, &overview.actions_total.to_string()),
+        None => OVERVIEW_ACTIONS_NONE.to_string(),
+    };
+    let last_merged = match &overview.last_merge {
+        Some(merged) => {
+            let title = truncate_inline(&sanitize_inline(&merged.title), OVERVIEW_TITLE_MAX_CHARS);
+            OVERVIEW_LAST_MERGED_FORMAT
+                .replace(PH_NUMBER, &merged.number.to_string())
+                .replace(PH_TITLE, &title)
+                .replace(PH_DATE, &merge_date(&merged.merged_at))
+        }
+        None => OVERVIEW_LAST_MERGED_NONE.to_string(),
+    };
+    [
+        OVERVIEW_PRS_FORMAT.replace(PH_OPEN_PULLS, &overview.open_pulls.to_string()),
+        OVERVIEW_ISSUES_FORMAT.replace(PH_OPEN_ISSUES, &overview.open_issues.to_string()),
+        actions,
+        last_merged,
+    ]
+    .join(OVERVIEW_SEPARATOR)
+}
+
+fn merge_date(raw: &str) -> String {
+    match raw.get(..OVERVIEW_DATE_CHARS) {
+        Some(date) => date.to_string(),
+        None => raw.to_string(),
+    }
 }
 
 fn render_year_pane(module: &GitHubModule, frame: &mut Frame, area: Rect) {

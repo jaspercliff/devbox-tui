@@ -12,9 +12,9 @@ use super::client;
 use super::constants::*;
 use super::pty;
 use super::state::{
-    CollectionNameMode, CollectionRow, PortForward, SshCollection, SshDialog, SshFocus, SshHost,
-    SshModule, SshOutput, SshSessionSnapshot, TransferDirection, TransferSide, TransferState,
-    click_kind,
+    CollectionNameMode, CollectionRow, ManualHost, PortForward, SshCollection, SshDialog, SshFocus,
+    SshHost, SshModule, SshOutput, SshSessionSnapshot, TransferDirection, TransferSide,
+    TransferState, click_kind,
 };
 use super::transfer;
 
@@ -205,6 +205,43 @@ impl SshModule {
             message: MSG_HOSTS_RELOADED.to_string(),
             is_error: false,
         });
+    }
+
+    pub fn add_manual_host(&mut self, host: ManualHost, tx: &mpsc::UnboundedSender<Action>) {
+        let host = match client::normalize_manual_host(&host) {
+            Some(host) => host,
+            None => {
+                notify(tx, MSG_INVALID_ALIAS.to_string(), true);
+                return;
+            }
+        };
+        if self
+            .hosts
+            .iter()
+            .any(|existing| existing.alias == host.alias)
+        {
+            notify(tx, MSG_HOST_ALREADY_EXISTS.to_string(), true);
+            return;
+        }
+        if self.hosts.len() >= MAX_HOSTS {
+            notify(tx, MSG_HOST_LIMIT.to_string(), true);
+            return;
+        }
+        let mut manual = client::load_manual_hosts();
+        if manual.iter().any(|existing| existing.alias == host.alias) {
+            notify(tx, MSG_HOST_ALREADY_EXISTS.to_string(), true);
+            return;
+        }
+        manual.push(host.clone());
+        if let Err(err) = client::save_manual_hosts(&manual) {
+            notify(tx, err, true);
+            return;
+        }
+        self.hosts = client::load_hosts();
+        self.filter.clear();
+        self.select_collection(0);
+        self.select_host(&host.alias);
+        notify(tx, format!("{MSG_HOST_ADDED}{}", host.alias), false);
     }
 
     fn record_recent(&mut self, alias: &str) {
@@ -591,7 +628,7 @@ impl SshModule {
         self.next_forward_id = self.next_forward_id.wrapping_add(1);
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
-        let args = client::build_forward_args(&alias, local_port, &remote_host, remote_port);
+        let args = client::runtime_forward_args(&alias, local_port, &remote_host, remote_port);
         let tx = tx.clone();
         let forward_alias = alias.clone();
         let forward_host = remote_host.clone();
@@ -929,6 +966,7 @@ impl SshModule {
             | click_kind::BTN_RELOAD
             | click_kind::BTN_FILTER
             | click_kind::BTN_COPY
+            | click_kind::BTN_ADD_HOST
             | click_kind::BTN_NEW_COLLECTION
             | click_kind::BTN_RENAME_COLLECTION
             | click_kind::BTN_DELETE_COLLECTION
@@ -969,6 +1007,17 @@ impl SshModule {
             remote_host: DEFAULT_FORWARD_REMOTE_HOST.to_string(),
             remote_port: DEFAULT_FORWARD_REMOTE_PORT.to_string(),
             field: DIALOG_FIELD_LOCAL,
+        };
+    }
+
+    pub(crate) fn open_add_host_dialog(&mut self) {
+        self.dialog = SshDialog::HostAdd {
+            alias: String::new(),
+            hostname: String::new(),
+            user: String::new(),
+            port: String::new(),
+            identity_file: String::new(),
+            field: DIALOG_HOST_FIELD_ALIAS,
         };
     }
 
@@ -1148,6 +1197,80 @@ impl SshModule {
                 self.dialog = SshDialog::None;
                 self.set_host_note(&alias, &note, tx);
             }
+            SshDialog::HostAdd {
+                alias,
+                hostname,
+                user,
+                port,
+                identity_file,
+                ..
+            } => {
+                let (alias, hostname, user, port, identity_file) = (
+                    alias.clone(),
+                    hostname.clone(),
+                    user.clone(),
+                    port.clone(),
+                    identity_file.clone(),
+                );
+                let alias = match client::validate_alias(&alias) {
+                    Ok(alias) => alias,
+                    Err(err) => {
+                        notify(tx, err, true);
+                        return;
+                    }
+                };
+                let hostname = match client::validate_remote_host(&hostname) {
+                    Ok(hostname) => hostname,
+                    Err(err) => {
+                        notify(tx, err, true);
+                        return;
+                    }
+                };
+                let user = match client::validate_username(&user) {
+                    Ok(user) => user,
+                    Err(err) => {
+                        notify(tx, err, true);
+                        return;
+                    }
+                };
+                let port = if port.trim().is_empty() {
+                    None
+                } else {
+                    match client::parse_port(&port) {
+                        Some(port) => Some(port),
+                        None => {
+                            notify(tx, MSG_INVALID_PORT.to_string(), true);
+                            return;
+                        }
+                    }
+                };
+                let identity_file = match client::validate_identity_file(&identity_file) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        notify(tx, err, true);
+                        return;
+                    }
+                };
+                if self.hosts.iter().any(|host| host.alias == alias) {
+                    notify(tx, MSG_HOST_ALREADY_EXISTS.to_string(), true);
+                    return;
+                }
+                if self.hosts.len() >= MAX_HOSTS {
+                    notify(tx, MSG_HOST_LIMIT.to_string(), true);
+                    return;
+                }
+                self.dialog = SshDialog::None;
+                self.add_manual_host(
+                    ManualHost {
+                        alias,
+                        hostname,
+                        user,
+                        port,
+                        identity_file,
+                    },
+                    tx,
+                );
+            }
         }
     }
 
@@ -1176,6 +1299,7 @@ impl SshModule {
             click_kind::BTN_RELOAD => self.reload_hosts(tx),
             click_kind::BTN_FILTER => self.filter_mode = true,
             click_kind::BTN_COPY => self.copy_selected_command(tx),
+            click_kind::BTN_ADD_HOST => self.open_add_host_dialog(),
             click_kind::BTN_NEW_COLLECTION => {
                 self.open_collection_name_dialog(CollectionNameMode::Create);
             }
@@ -1200,11 +1324,15 @@ impl SshModule {
         match kind {
             click_kind::DIALOG_CONFIRM => self.submit_dialog(tx),
             click_kind::DIALOG_CANCEL => self.cancel_dialog(),
-            click_kind::DIALOG_FIELD => {
-                if let SshDialog::Forward { field, .. } = &mut self.dialog {
+            click_kind::DIALOG_FIELD => match &mut self.dialog {
+                SshDialog::Forward { field, .. } => {
                     *field = a.min(DIALOG_FIELD_COUNT as u16 - 1) as u8;
                 }
-            }
+                SshDialog::HostAdd { field, .. } => {
+                    *field = a.min(DIALOG_HOST_FIELD_COUNT as u16 - 1) as u8;
+                }
+                _ => {}
+            },
             click_kind::DIALOG_PARENT => {
                 if let SshDialog::CollectionName { parent, .. } = &mut self.dialog {
                     let current = parent_options

@@ -179,6 +179,7 @@ impl DockerModule {
                 MODAL_DOWN => self.confirm_compose_down(tx),
                 MODAL_RESTART => self.start_compose_action(ComposeAction::Restart, tx),
                 MODAL_LOGS => self.start_compose_action(ComposeAction::Logs, tx),
+                MODAL_EDIT => self.open_compose_config(0, tx),
                 MODAL_GOTO => {
                     self.modal = DockerModal::FileBrowserPath {
                         buffer: self
@@ -192,6 +193,12 @@ impl DockerModule {
                     self.handle_modal_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), tx);
                 }
             },
+            COMPOSE_CONFIG => {
+                if self.confirm_modal.is_some() || !matches!(self.modal, DockerModal::None) {
+                    return;
+                }
+                self.open_compose_config(a as usize, tx);
+            }
             _ => {}
         }
     }

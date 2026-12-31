@@ -16,12 +16,15 @@ use crate::modules::git::{
         run_interactive_rebase, stage_all, stash_show, switch_repo, toggle_stage, toggle_stage_dir,
         undo_last_commit, unstage_all, write_conflict_result,
     },
-    compare::{ConflictChoice, parse_conflict_hunks, resolve_conflict_hunk as resolve_hunk_lines},
+    compare::{
+        AppliedSides, ConflictChoice, ConflictSide, parse_conflict_hunks, replace_conflict_hunk,
+    },
     constants::*,
     state::hunk_view_from,
 };
 use crate::{
     action::{Action, GitAction},
+    external_edit::ExternalEdit,
     modules::Module,
     modules::utils::tools::copy_error_to_clipboard,
     theme::VimMode,
@@ -29,6 +32,16 @@ use crate::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::{Frame, layout::Rect};
 use tokio::sync::mpsc;
+
+/// Map a conflict-arrow click payload (`CONFLICT_SIDE_OURS` /
+/// `CONFLICT_SIDE_THEIRS`) to the side it applies.
+pub(crate) fn conflict_side_from_click(side: u16) -> Option<ConflictSide> {
+    match side {
+        CONFLICT_SIDE_OURS => Some(ConflictSide::Ours),
+        CONFLICT_SIDE_THEIRS => Some(ConflictSide::Theirs),
+        _ => None,
+    }
+}
 
 impl Module for GitModule {
     fn title(&self) -> &'static str {
@@ -541,7 +554,18 @@ impl Module for GitModule {
                 self.toggle_log_user_scope(tx);
             }
             KeyCode::Char('u') if self.sub_tab == GitSubTab::Files => {
-                self.spawn_op(tx, unstage_all());
+                if self.conflict_sides.is_some()
+                    || self
+                        .selected_file()
+                        .is_some_and(|item| item.is_conflicted())
+                {
+                    // Never let `u` fall through to `git reset` while a conflict
+                    // is on screen: that wipes the unmerged index entries and
+                    // turns the three-pane view into a plain comparison.
+                    self.undo_conflict_action(tx);
+                } else {
+                    self.spawn_op(tx, unstage_all());
+                }
             }
             KeyCode::Char('u') if self.sub_tab == GitSubTab::Log => {
                 self.input_mode = GitInputMode::ConfirmUndoCommit;
@@ -721,6 +745,10 @@ impl Module for GitModule {
     }
 
     fn update(&mut self, action: &Action, tx: &mpsc::UnboundedSender<Action>) {
+        if matches!(action, Action::Tick) {
+            self.poll_external_edit(tx);
+            return;
+        }
         let Action::Git(g_action) = action else {
             return;
         };
@@ -763,9 +791,19 @@ impl Module for GitModule {
                 let selected = self.selected_file().map(|f| f.path);
                 if self.sub_tab == GitSubTab::Files && selected.as_deref() == Some(path.as_str()) {
                     match result {
-                        Ok(sides) => self.apply_conflict_sides(sides.clone()),
+                        Ok(sides) => {
+                            if self.conflict_view_for(path) {
+                                // Keep the resolution in progress; only the
+                                // left / right panes are refreshed.
+                                self.refresh_conflict_sides(sides.clone());
+                            } else {
+                                self.apply_conflict_sides(sides.clone());
+                            }
+                        }
                         Err(err) => {
-                            self.clear_conflict_sides();
+                            if !self.conflict_view_for(path) {
+                                self.clear_conflict_sides();
+                            }
                             let _ = tx.send(Action::Notify {
                                 message: err.clone(),
                                 is_error: true,
@@ -1264,6 +1302,79 @@ impl GitModule {
     /// Inline commit message editor keys (IDEA-style box): printable chars and
     /// Enter edit multi-line text, Ctrl+S/Ctrl+Enter commits, Ctrl+P commits and
     /// pushes, ↑/↓ recall recent commit messages, Ctrl+G asks AI, Esc back.
+    /// Hand a multi-line Git draft over to the external editor (`Ctrl+E`).
+    fn open_text_in_editor(
+        &mut self,
+        target: GitEditTarget,
+        content: &str,
+        tx: &mpsc::UnboundedSender<Action>,
+    ) {
+        match ExternalEdit::stage(target.file_name(), content) {
+            Ok(edit) => {
+                edit.open(tx);
+                self.external_edit = Some(GitExternalEdit::new(target, edit));
+            }
+            Err(err) => {
+                let _ = tx.send(Action::Notify {
+                    message: err,
+                    is_error: true,
+                });
+            }
+        }
+    }
+
+    /// Modal draft that `Ctrl+E` can hand to the external editor.
+    fn active_modal_edit_draft(&self) -> Option<(GitEditTarget, String)> {
+        match &self.input_mode {
+            GitInputMode::CommitPrompt { buffer } => {
+                Some((GitEditTarget::CommitPrompt, buffer.clone()))
+            }
+            GitInputMode::ConflictEdit { buffer, .. } => {
+                Some((GitEditTarget::ConflictEdit, buffer.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Apply editor writes to the Git draft; called on every `Tick`.
+    fn poll_external_edit(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        let Some(session) = self.external_edit.as_mut() else {
+            return;
+        };
+        let Some(text) = session.edit.poll() else {
+            return;
+        };
+        let target = session.target;
+        let applied = match target {
+            GitEditTarget::CommitMessage => {
+                self.commit_message = text;
+                true
+            }
+            GitEditTarget::CommitPrompt => match &mut self.input_mode {
+                GitInputMode::CommitPrompt { buffer } => {
+                    *buffer = text;
+                    true
+                }
+                _ => false,
+            },
+            GitEditTarget::ConflictEdit => match &mut self.input_mode {
+                GitInputMode::ConflictEdit { buffer, .. } => {
+                    *buffer = text;
+                    true
+                }
+                _ => false,
+            },
+        };
+        if applied {
+            let _ = tx.send(Action::Notify {
+                message: target.updated_message().to_string(),
+                is_error: false,
+            });
+        } else {
+            self.external_edit = None;
+        }
+    }
+
     fn handle_commit_message_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
         if crate::modules::ai::is_trigger_key(&key) {
             self.request_ai_commit_message(tx);
@@ -1271,6 +1382,10 @@ impl GitModule {
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
+            KeyCode::Char(c) if ctrl && c == KEY_OPEN_EDITOR => {
+                let draft = self.commit_message.clone();
+                self.open_text_in_editor(GitEditTarget::CommitMessage, &draft, tx);
+            }
             // Ctrl+Enter is IDEA's native commit shortcut; Ctrl+S is accepted
             // too because plain terminals cannot distinguish Ctrl+Enter.
             KeyCode::Enter if ctrl => self.submit_commit_message(tx, false),
@@ -1816,6 +1931,14 @@ impl GitModule {
 
     /// Returns true when a modal consumed the key event.
     fn handle_modal_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) -> bool {
+        if self.input_mode != GitInputMode::Normal
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && key.code == KeyCode::Char(KEY_OPEN_EDITOR)
+            && let Some((target, draft)) = self.active_modal_edit_draft()
+        {
+            self.open_text_in_editor(target, &draft, tx);
+            return true;
+        }
         if self.input_mode != GitInputMode::Normal && crate::modules::ai::is_trigger_key(&key) {
             match &self.input_mode {
                 GitInputMode::CommitPrompt { .. } => {
@@ -1834,6 +1957,7 @@ impl GitModule {
             GitInputMode::CommitPrompt { buffer } => {
                 if let Some(outcome) = prompt_outcome(key, buffer) {
                     self.input_mode = GitInputMode::Normal;
+                    self.external_edit = None;
                     match outcome {
                         Some(msg) => self.run_commit(tx, &msg, false),
                         None => self.cancel_ai(),
@@ -2096,29 +2220,56 @@ impl GitModule {
                 }
                 true
             }
-            GitInputMode::ConflictEdit { path, buffer } => {
+            GitInputMode::ConflictEdit { path, pane, buffer } => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 match key.code {
                     KeyCode::Char('s') if ctrl => {
                         let path = path.clone();
+                        let pane = *pane;
                         let lines: Vec<String> =
                             buffer.split('\n').map(|l| l.to_string()).collect();
                         self.input_mode = GitInputMode::Normal;
+                        self.external_edit = None;
                         if self.conflict_sides.is_some() {
-                            let remaining = {
-                                let sides = self.conflict_sides.as_mut().expect("checked above");
-                                sides.result = lines;
-                                parse_conflict_hunks(&sides.result)
-                            };
-                            self.conflict_hunk = if remaining.is_empty() {
-                                0
-                            } else {
-                                self.conflict_hunk.min(remaining.len() - 1)
-                            };
+                            self.push_conflict_undo();
+                            self.conflict_resolved.clear();
+                            match pane {
+                                ConflictPane::Ours => {
+                                    let sides =
+                                        self.conflict_sides.as_mut().expect("checked above");
+                                    sides.ours = lines;
+                                    self.conflict_ours_dirty = true;
+                                }
+                                ConflictPane::Theirs => {
+                                    let sides =
+                                        self.conflict_sides.as_mut().expect("checked above");
+                                    sides.theirs = lines;
+                                    self.conflict_theirs_dirty = true;
+                                }
+                                ConflictPane::Result => {
+                                    let remaining = {
+                                        let sides =
+                                            self.conflict_sides.as_mut().expect("checked above");
+                                        sides.result = lines;
+                                        parse_conflict_hunks(&sides.result)
+                                    };
+                                    self.conflict_hunk = if remaining.is_empty() {
+                                        0
+                                    } else {
+                                        self.conflict_hunk.min(remaining.len() - 1)
+                                    };
+                                }
+                            }
+                            self.clamp_conflict_cursor();
                             self.invalidate_compare_cache();
                             self.recalc_detail_pages();
+                            self.scroll_conflict_cursor_into_view();
                             let _ = tx.send(Action::Notify {
-                                message: MSG_CONFLICT_EDIT_UPDATED.to_string(),
+                                message: format!(
+                                    "{}{}",
+                                    pane.label(),
+                                    MSG_CONFLICT_EDIT_UPDATED_SUFFIX
+                                ),
                                 is_error: false,
                             });
                         } else {
@@ -2130,6 +2281,7 @@ impl GitModule {
                     }
                     KeyCode::Esc => {
                         self.input_mode = GitInputMode::Normal;
+                        self.external_edit = None;
                     }
                     KeyCode::Enter => buffer.push('\n'),
                     KeyCode::Backspace => {
@@ -2747,16 +2899,43 @@ impl GitModule {
         }
     }
 
-    /// Conflict result keys: `[` / `]` pick a hunk, `h`/`l`/`b` take the left
-    /// (ours) / right (theirs) / both sides into the middle Final Result pane,
-    /// `e` edits the full Result text, and `Enter` applies (writes + stages) the
-    /// Final Result once every conflict hunk has been resolved.
+    /// Conflict view keys: `[` / `]` pick a hunk; `h`/`l`/`b` take the left
+    /// (ours) / right (theirs) / both sides into the middle Final Result pane;
+    /// `Tab` cycles panes, `j`/`k` move the cursor; `e` edits the focused pane
+    /// (Ours / Final Result / Theirs); `u` undoes the last choice; `Enter`
+    /// applies (writes + stages) Final Result once every conflict hunk has been
+    /// resolved.
     fn handle_conflict_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) -> bool {
-        let Some(sides) = &self.conflict_sides else {
+        if self.conflict_sides.is_none() {
+            return false;
+        }
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.move_conflict_cursor(1);
+                return true;
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.move_conflict_cursor(-1);
+                return true;
+            }
+            KeyCode::Tab => {
+                self.cycle_conflict_pane(true);
+                return true;
+            }
+            KeyCode::BackTab => {
+                self.cycle_conflict_pane(false);
+                return true;
+            }
+            _ => {}
+        }
+
+        let Some((path, lines)) = self
+            .conflict_sides
+            .as_ref()
+            .map(|sides| (sides.path.clone(), sides.result.clone()))
+        else {
             return false;
         };
-        let path = sides.path.clone();
-        let lines = sides.result.clone();
         let hunks = parse_conflict_hunks(&lines);
         match key.code {
             KeyCode::Char('[') => {
@@ -2767,12 +2946,16 @@ impl GitModule {
                         self.conflict_hunk - 1
                     };
                 }
+                self.sync_result_cursor_to_hunk(&hunks);
+                self.invalidate_compare_cache();
                 true
             }
             KeyCode::Char(']') => {
                 if !hunks.is_empty() {
                     self.conflict_hunk = (self.conflict_hunk + 1) % hunks.len();
                 }
+                self.sync_result_cursor_to_hunk(&hunks);
+                self.invalidate_compare_cache();
                 true
             }
             KeyCode::Char('h')
@@ -2785,26 +2968,16 @@ impl GitModule {
                     KeyCode::Char('l') | KeyCode::Char('t') => ConflictChoice::Theirs,
                     _ => ConflictChoice::Both,
                 };
-                let Some(hunk) = hunks.get(self.conflict_hunk) else {
+                if !self.resolve_conflict_at(self.conflict_hunk, choice) {
                     let _ = tx.send(Action::Notify {
                         message: MSG_CONFLICT_EMPTY.to_string(),
                         is_error: false,
                     });
-                    return true;
-                };
-                let resolved = resolve_hunk_lines(&lines, hunk, choice);
-                let remaining = parse_conflict_hunks(&resolved);
-                let has_remaining = !remaining.is_empty();
-                if let Some(sides) = &mut self.conflict_sides {
-                    sides.result = resolved;
                 }
-                self.conflict_hunk = if has_remaining {
-                    self.conflict_hunk.min(remaining.len() - 1)
-                } else {
-                    0
-                };
-                self.invalidate_compare_cache();
-                self.recalc_detail_pages();
+                true
+            }
+            KeyCode::Char('u') => {
+                self.undo_conflict_action(tx);
                 true
             }
             KeyCode::Enter => {
@@ -2817,7 +2990,7 @@ impl GitModule {
                     return true;
                 }
                 self.conflict_sides = None;
-                self.conflict_hunk = 0;
+                self.reset_conflict_state();
                 self.invalidate_compare_cache();
                 self.recalc_detail_pages();
                 self.spawn_op(
@@ -2827,14 +3000,206 @@ impl GitModule {
                 true
             }
             KeyCode::Char('e') => {
+                let buffer = match self.conflict_pane {
+                    ConflictPane::Ours => self
+                        .conflict_sides
+                        .as_ref()
+                        .map(|sides| sides.ours.join("\n"))
+                        .unwrap_or_default(),
+                    ConflictPane::Result => lines.join("\n"),
+                    ConflictPane::Theirs => self
+                        .conflict_sides
+                        .as_ref()
+                        .map(|sides| sides.theirs.join("\n"))
+                        .unwrap_or_default(),
+                };
                 self.input_mode = GitInputMode::ConflictEdit {
                     path,
-                    buffer: lines.join("\n"),
+                    pane: self.conflict_pane,
+                    buffer,
                 };
                 true
             }
             _ => false,
         }
+    }
+
+    /// Resolve one conflict hunk (by current hunk index) into the Final
+    /// Result, recording an undo snapshot first. Returns `false` when there is
+    /// no hunk at `hunk_index`.
+    fn resolve_conflict_at(&mut self, hunk_index: usize, choice: ConflictChoice) -> bool {
+        let Some(sides) = &self.conflict_sides else {
+            return false;
+        };
+        let lines = sides.result.clone();
+        let hunks = parse_conflict_hunks(&lines);
+        let Some(hunk) = hunks.get(hunk_index) else {
+            return false;
+        };
+        let applied = match choice {
+            ConflictChoice::Ours => AppliedSides::single(ConflictSide::Ours),
+            ConflictChoice::Theirs => AppliedSides::single(ConflictSide::Theirs),
+            ConflictChoice::Both => AppliedSides::both_ours_first(),
+        };
+        self.push_conflict_undo();
+        let original: Vec<String> = lines[hunk.start..=hunk.end].to_vec();
+        let replacement = applied.lines(hunk);
+        let replacement_len = replacement.len();
+        let resolved = replace_conflict_hunk(&lines, hunk, &replacement);
+        let delta = resolved.len() as isize - lines.len() as isize;
+        let ghost_start = hunk.start;
+        let remaining = parse_conflict_hunks(&resolved);
+        let has_remaining = !remaining.is_empty();
+        if let Some(sides) = &mut self.conflict_sides {
+            sides.result = resolved;
+        }
+        for ghost in &mut self.conflict_resolved {
+            if ghost.start > ghost_start {
+                ghost.start = (ghost.start as isize + delta).max(0) as usize;
+            }
+        }
+        self.conflict_resolved.push(ResolvedConflictHunk {
+            start: ghost_start,
+            line_count: replacement_len,
+            applied,
+            original,
+        });
+        self.conflict_hunk = if has_remaining {
+            hunk_index.min(remaining.len() - 1)
+        } else {
+            0
+        };
+        self.clamp_conflict_cursor();
+        self.invalidate_compare_cache();
+        self.recalc_detail_pages();
+        self.scroll_conflict_cursor_into_view();
+        true
+    }
+
+    /// Toggle one side of an already-resolved conflict hunk by clicking its
+    /// `→` / `←` arrow: the clicked side is merged in when absent, or removed
+    /// when present. Both sides can be merged at once; removing the last side
+    /// restores the unresolved conflict block.
+    pub(crate) fn apply_resolved_conflict_arrow(&mut self, resolved_index: usize, side: u16) {
+        let Some(side) = conflict_side_from_click(side) else {
+            return;
+        };
+        let Some(ghost) = self.conflict_resolved.get(resolved_index).cloned() else {
+            return;
+        };
+        let applied = ghost.applied.toggle(side);
+        let Some(sides) = &self.conflict_sides else {
+            return;
+        };
+        let Some(block_end) = ghost.start.checked_add(ghost.line_count) else {
+            return;
+        };
+        if block_end > sides.result.len() {
+            return;
+        }
+        let mut restored = sides.result.clone();
+        restored.splice(ghost.start..block_end, ghost.original.iter().cloned());
+        let Some(hunk) = parse_conflict_hunks(&restored)
+            .into_iter()
+            .find(|hunk| hunk.start == ghost.start)
+        else {
+            return;
+        };
+        self.push_conflict_undo();
+        if applied.is_empty() {
+            let delta = ghost.original.len() as isize - ghost.line_count as isize;
+            if let Some(sides) = &mut self.conflict_sides {
+                sides.result = restored;
+            }
+            self.conflict_resolved.remove(resolved_index);
+            for other in &mut self.conflict_resolved {
+                if other.start > ghost.start {
+                    other.start = (other.start as isize + delta).max(0) as usize;
+                }
+            }
+            if let Some(sides) = &self.conflict_sides
+                && let Some(idx) = parse_conflict_hunks(&sides.result)
+                    .iter()
+                    .position(|hunk| hunk.start == ghost.start)
+            {
+                self.conflict_hunk = idx;
+            }
+        } else {
+            let replacement = applied.lines(&hunk);
+            let new_len = replacement.len();
+            let mut resolved = restored;
+            resolved.splice(hunk.start..=hunk.end, replacement);
+            let delta = new_len as isize - ghost.line_count as isize;
+            if let Some(sides) = &mut self.conflict_sides {
+                sides.result = resolved;
+            }
+            for (idx, other) in self.conflict_resolved.iter_mut().enumerate() {
+                if idx != resolved_index && other.start > ghost.start {
+                    other.start = (other.start as isize + delta).max(0) as usize;
+                }
+            }
+            if let Some(current) = self.conflict_resolved.get_mut(resolved_index) {
+                current.line_count = new_len;
+                current.applied = applied;
+            }
+        }
+        self.focus = GitFocus::Detail;
+        self.conflict_pane = ConflictPane::Result;
+        self.clamp_conflict_cursor();
+        self.invalidate_compare_cache();
+        self.recalc_detail_pages();
+        self.scroll_conflict_cursor_into_view();
+    }
+
+    /// Apply one side of a conflict hunk from a mouse click on the arrow in
+    /// the Final Result pane (`side`: 0 = Ours arrow, 1 = Theirs arrow).
+    pub(crate) fn apply_conflict_arrow(&mut self, hunk_index: usize, side: u16) {
+        let choice = match conflict_side_from_click(side) {
+            Some(ConflictSide::Ours) => ConflictChoice::Ours,
+            Some(ConflictSide::Theirs) => ConflictChoice::Theirs,
+            None => return,
+        };
+        if !self.resolve_conflict_at(hunk_index, choice) {
+            return;
+        }
+        self.focus = GitFocus::Detail;
+        self.conflict_pane = ConflictPane::Result;
+        if let Some(sides) = &self.conflict_sides {
+            let remaining = parse_conflict_hunks(&sides.result);
+            self.conflict_cursor = remaining
+                .get(self.conflict_hunk)
+                .map(|hunk| hunk.start)
+                .unwrap_or(0);
+        }
+        self.clamp_conflict_cursor();
+        self.scroll_conflict_cursor_into_view();
+        self.invalidate_compare_cache();
+    }
+
+    /// Undo the latest conflict resolution, warning when nothing is recorded.
+    /// Works from either the file list or the detail pane while the three-pane
+    /// conflict view is active so `u` never reaches the global unstaging path.
+    fn undo_conflict_action(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        if !self.undo_conflict() {
+            let _ = tx.send(Action::Notify {
+                message: MSG_CONFLICT_NOTHING_TO_UNDO.to_string(),
+                is_error: false,
+            });
+        }
+    }
+
+    /// Move the cursor to the active conflict hunk when the Result pane is
+    /// focused, so hunk navigation stays visible.
+    fn sync_result_cursor_to_hunk(&mut self, hunks: &[super::compare::ConflictHunk]) {
+        if self.conflict_pane != ConflictPane::Result {
+            return;
+        }
+        self.conflict_cursor = hunks
+            .get(self.conflict_hunk)
+            .map(|hunk| hunk.start)
+            .unwrap_or(0);
+        self.clamp_conflict_cursor();
+        self.scroll_conflict_cursor_into_view();
     }
 
     fn set_rebase_action(&mut self, action: &'static str) {

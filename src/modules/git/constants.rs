@@ -313,7 +313,12 @@ pub const CMP_TITLE_OURS: &str = "Ours";
 pub const CMP_TITLE_RESULT: &str = "Final Result";
 pub const CMP_TITLE_THEIRS: &str = "Theirs";
 pub const CMP_TITLE_CONFLICT: &str = "Merge Conflict";
-pub const CMP_CONFLICT_KEY_HINT: &str = " · h Left · l Right · b Both · Enter Apply";
+pub const CMP_CONFLICT_KEY_HINT: &str = " · Tab Pane · e Edit · u Undo · Enter";
+pub const CMP_CONFLICT_APPLY_OURS: &str = "→";
+pub const CMP_CONFLICT_APPLY_THEIRS: &str = "←";
+pub const CMP_CONFLICT_ARROW_HIT_WIDTH: u16 = 2;
+pub const CONFLICT_SIDE_OURS: u16 = 0;
+pub const CONFLICT_SIDE_THEIRS: u16 = 1;
 pub const CMP_CONFLICT_READY_LABEL: &str = " · Ready";
 pub const CMP_TITLE_COMPARE: &str = "Side-by-side Diff";
 pub const CMP_HSCROLL_STEP: u16 = 4;
@@ -678,6 +683,11 @@ pub const MSG_DIFF_WITH_WORKING: &str = "Diff with Working Tree";
 pub const MSG_COMPARE_WITH_CURRENT: &str = "Compare with Current Branch";
 pub const MSG_NO_DIFF_TO_SHOW: &str = "(no differences)";
 pub const MSG_EDITOR_FILE_MISSING: &str = "File not in working tree: ";
+pub const EDIT_FILE_COMMIT_MESSAGE: &str = "COMMIT_EDITMSG";
+pub const EDIT_FILE_CONFLICT_PANE: &str = "conflict-pane.txt";
+pub const MSG_COMMIT_EDITOR_UPDATED: &str = "Updated commit message from editor";
+pub const MSG_CONFLICT_EDITOR_UPDATED: &str = "Updated conflict buffer from editor";
+pub const KEY_OPEN_EDITOR: char = 'e';
 pub const MSG_FILE_HISTORY_PREFIX: &str = "File History: ";
 pub const MSG_FILE_HISTORY_EMPTY: &str = "No commits found for this file";
 pub const MSG_REFLOG_EMPTY: &str = "No reflog entries";
@@ -732,9 +742,11 @@ pub const CONFLICT_MARKER_THEIRS: &str = ">>>>>>>";
 pub const MSG_CONFLICT_EMPTY: &str = "No conflict hunks left in this file";
 pub const MSG_CONFLICT_UNRESOLVED: &str =
     "{hunks} conflict hunk(s) still unresolved; resolve them before applying the Final Result";
-pub const MSG_CONFLICT_EDIT_UPDATED: &str =
-    "Final Result updated; press Enter in the conflict view to apply";
+pub const MSG_CONFLICT_EDIT_UPDATED_SUFFIX: &str =
+    " updated; press Enter in the conflict view to apply";
 pub const MSG_CONFLICT_RESOLVED_HUNK: &str = "Resolved conflict hunk";
+pub const MSG_CONFLICT_NOTHING_TO_UNDO: &str = "Nothing to undo in conflict resolution";
+pub const CONFLICT_UNDO_LIMIT: usize = 50;
 pub const MSG_PART_SEPARATOR: &str = " · ";
 pub const ERR_CONFLICT_WRITE: &str = "Failed to write resolved file: ";
 pub const MSG_CONFLICT_OPEN_MERGE_VIEW: &str =
@@ -845,8 +857,10 @@ pub const REPO_KIND_LABEL: &str = " repo ";
 pub const WORKTREE_CURRENT_MARK: &str = " ● ";
 pub const WORKTREE_NORMAL_MARK: &str = "   ";
 pub const VIEWER_EMPTY_LOADING: &str = AI_THINKING;
-pub const TITLE_CONFLICT_EDIT: &str = " Edit Conflict Result ";
-pub const CONFLICT_EDIT_HINT: &str = "  Ctrl+S:Save & stage  Esc:Cancel";
+pub const TITLE_CONFLICT_EDIT_OURS: &str = " Edit Ours ";
+pub const TITLE_CONFLICT_EDIT_RESULT: &str = " Edit Final Result ";
+pub const TITLE_CONFLICT_EDIT_THEIRS: &str = " Edit Theirs ";
+pub const CONFLICT_EDIT_HINT: &str = "  Ctrl+S:Save changes  Ctrl+E:External editor  Esc:Cancel";
 pub const MODAL_CONFIRM_LABEL: &str = " Confirm     ";
 pub const MODAL_CANCEL_LABEL: &str = " Cancel";
 pub const RESET_MENU_SOFT_KEY: &str = " s ";
@@ -907,7 +921,10 @@ pub const KEYBINDINGS_FILES_DETAIL: &[(&str, &str)] = &[
     ("F7/Shift+F7", "Prev / Next hunk"),
     ("[ / ]", "Prev / next conflict hunk"),
     ("o / t / b", "Take left / right / both"),
-    ("e", "Edit file / conflict"),
+    ("Tab/S-Tab", "Conflict pane"),
+    ("← / →", "Click arrows on a conflict hunk"),
+    ("u", "Undo conflict choice"),
+    ("e", "Edit file / focused pane"),
     ("C", "Resolve conflict menu"),
     ("c / p / P", "Commit / Pull / Push"),
     ("Tab / [ / ]", "Focus / Switch view"),
@@ -915,6 +932,7 @@ pub const KEYBINDINGS_FILES_DETAIL: &[(&str, &str)] = &[
 ];
 pub const KEYBINDINGS_FILES_MESSAGE: &[(&str, &str)] = &[
     ("Type + Enter", "Edit commit message"),
+    ("Ctrl+E", "Open in editor"),
     ("Ctrl+S/Enter", "Commit"),
     ("Ctrl+P", "Commit & push"),
     ("Ctrl+G", "AI draft"),

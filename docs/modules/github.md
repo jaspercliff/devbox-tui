@@ -1,6 +1,6 @@
 # GitHub
 
-GitHub 模块是独立顶层工作区 `5:github`，通过本机 [`gh` CLI](https://cli.github.com/) 浏览与操作当前仓库的 Pull Request、Issue 与 GitHub Actions 运行记录，并查看登录账号的年度贡献热力图，无需在浏览器和终端之间来回切换。进入 GitHub 页默认打开 **Summary**（汇总首页），展示当前账号的年度贡献热力图。
+GitHub 模块是独立顶层工作区 `5:github`，通过本机 [`gh` CLI](https://cli.github.com/) 浏览与操作当前仓库的 Pull Request、Issue 与 GitHub Actions 运行记录，并查看登录账号的年度贡献热力图，无需在浏览器和终端之间来回切换。进入 GitHub 页默认打开 **Summary**（汇总首页），展示当前账号的年度贡献热力图，底部附当前仓库概览（open PR / Issue 数、最近 7 天 Actions 成功率、最近一次合并）。
 
 > 与 Git 模块共用仓库上下文：进入 GitHub 页时使用 Git 模块当前的仓库目录（默认是启动目录所在的 Git 仓库），在 Git 模块切换仓库后回到 GitHub 会自动按新仓库重新加载。
 
@@ -87,6 +87,9 @@ GitHub 模块是独立顶层工作区 `5:github`，通过本机 [`gh` CLI](https
 │ 3 contributions on Jan 1, 2026                           │└───────────┘
 │ h/l day · j/k week · y/Y year · gg/G first/last · ...    │             │
 └──────────────────────────────────────────────────────────┘             │
+├────────────────────────────────────────────────────────────────────────┤
+│ Repository  PRs 3 open · Issues 1 open · Actions 7d: 92% (11/12) · ... │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **年度标题**：`N contributions in YYYY`，统计该年全年贡献总数；数据加载时显示 spinner，失败在当前面板内显示错误，`r` 可重试
@@ -97,6 +100,16 @@ GitHub 模块是独立顶层工作区 `5:github`，通过本机 [`gh` CLI](https
 - **选中光标**：默认选中今天（若不在当前日历内则选中该年最后一天）；`h` / `l`（或 `←` / `→`）前后移动一天，`k` / `j`（或 `↑` / `↓`）按周移动（±7 天），`gg` / `G` 跳到该年首日 / 末日；越界时保持不动
 - **自适应宽度**：终端足够宽时每个色块占 2 列（色块 + 空格），空间不足时压缩为 1 列；仍不足时右侧超出部分裁剪显示
 - 贡献日历按账号维度展示，与 Git 模块当前仓库无关，但同样需要 `gh` 已登录
+
+### 仓库概览条
+
+Summary 底部固定一行 `Repository` 面板，复用 Git 模块与 GitHub 模块共用的仓库上下文（Git 模块切换仓库后自动按新仓库重载），展示当前仓库：
+
+- `PRs N open · Issues N open`：仓库当前打开的 PR / Issue 总数（GraphQL `pullRequests` / `issues` 的 `totalCount`，不受 Pulls / Issues 子视图过滤条件影响）
+- `Actions 7d: R% (success/total)`：最近 7 天内已完成 workflow run 的成功率（取最近 100 条 run，排除 `skipped` / `neutral` 与未完成运行；无已完成运行时显示 `Actions 7d: no completed runs`）
+- `Last merged: #N title · YYYY-MM-DD`：最近一次合并的 PR（按最近更新的 20 个已合并 PR 中 `mergedAt` 最大值；从未合并显示 `Last merged: none`；标题过长截断为 32 字符加 `…`）
+
+该面板独立异步加载，失败只在面板内显示 `Failed to load: …`，不影响热力图；`r` 或 `:refresh` 同时刷新热力图与仓库概览；合并 / 关闭 / 重开等写操作成功后也会使仓库概览失效，下次进入 Summary 时重新加载。
 
 ## 键位
 
@@ -158,8 +171,8 @@ GitHub 模块是独立顶层工作区 `5:github`，通过本机 [`gh` CLI](https
 | --- | --- |
 | 确认框 | `y` / `Y` / `Enter` 确认，`n` / `N` / `Esc` 取消；合并 PR 时 `y` / `s` / `r` 选择合并方式 |
 | 错误弹窗 | `y` 复制错误信息到剪贴板（成功后 Toast 提示），`Esc` / `Enter` / `q` 关闭 |
-| 评论输入 | 直接输入多行评论，`Ctrl+S` 提交（空内容会提示必填），`Esc` 取消 |
-| 新建 Issue | `Title` 与 `Body` 两个字段：`Tab` / `Enter` 从标题切到正文，正文内 `Tab` 切回标题；`Ctrl+S` 提交（标题为空会提示必填），`Esc` 取消 |
+| 评论输入 | 直接输入多行评论，`Ctrl+E` 在外部编辑器（`$EDITOR` / 宿主 Neovim）中编辑正文、保存后回写，`Ctrl+S` 提交（空内容会提示必填），`Esc` 取消 |
+| 新建 Issue | `Title` 与 `Body` 两个字段：`Tab` / `Enter` 从标题切到正文，正文内 `Tab` 切回标题；`Ctrl+E` 在外部编辑器中编辑正文、保存后回写；`Ctrl+S` 提交（标题为空会提示必填），`Esc` 取消 |
 | Run 日志查看器 | `j` / `k`、`↑` / `↓` 滚动，`Ctrl+d` / `Ctrl+u` 或 `PgDn` / `PgUp` 翻页，`gg` / `G` 顶部 / 底部，`Esc` / `q` 关闭 |
 
 ## `:` 命令
@@ -198,3 +211,4 @@ GitHub 模块是独立顶层工作区 `5:github`，通过本机 [`gh` CLI](https
 - 合并 / 关闭 / 重新打开 / 评论 / 新建 Issue / 重跑 / 检出 PR 直接作用于真实 GitHub 仓库，需要相应权限
 - 评论与 Issue 输入框为纯文本编辑，不支持 Markdown 预览
 - 贡献热力图仅显示当前登录账号的数据，年份列表固定为当年及之前 5 年；每次切换年份会重新请求 GitHub GraphQL API
+- 仓库概览的 Actions 成功率只统计最近 100 条 workflow run（按创建时间过滤最近 7 天），运行量特别大的仓库可能少计；最近合并取自最近更新的 20 个已合并 PR
