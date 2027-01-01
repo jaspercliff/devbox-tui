@@ -14,7 +14,7 @@ chrono = "0.4"
 crossterm = { version = "0.28", features = ["event-stream"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 portable-pty = "0.9.0"
-ratatui = "0.29"
+ratatui = "0.30"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
