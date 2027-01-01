@@ -26,7 +26,7 @@
     "command": ":",
     "help": "?",
     "quit": "q",
-    "tabs": ["1", "2", "3", "4", "5", "6"]
+    "tabs": ["1", "2", "3", "4", "5", "6", "7"]
   },
   "git_branch_prefixes": ["feat", "fix", "hotfix", "refactor", "docs", "chore", "test", "perf", "style", "build", "ci", "revert"],
   "ai_command": ["opencode", "run", "--format", "json", "--title", "xdeck AI 草稿", "--model", "{model}", "{prompt}"],
@@ -70,7 +70,7 @@
     "command": ";",
     "help": "F1",
     "quit": "Z",
-    "tabs": ["F2", "F3", "F4", "F5", "F6", "F7"]
+    "tabs": ["F2", "F3", "F4", "F5", "F6", "F7", "F8"]
   }
 }
 ```
@@ -82,7 +82,7 @@
 
 ## 数据与状态文件
 
-状态文件位于 `~/.xdeck/`，均为普通 JSON，可直接备份或删除：
+状态文件位于 `~/.xdeck/`，均为普通 JSON，可直接备份或删除。目录权限为 `0700`、文件权限为 `0600`（仅当前用户可读写），写入采用唯一临时文件 + `fsync` + rename 的原子方式；同一时间只允许一个 xdeck 实例持有 `~/.xdeck/.lock`，第二个实例启动时会提示并退出，避免相互覆盖状态：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -90,10 +90,9 @@
 | `http_history.json` | HTTP 请求历史（按工作区根路径隔离，每个工作区最近 50 条，并标注来源集合；兼容旧版扁平数组自动迁移） |
 | `http_active_env.json` | HTTP 当前激活环境（按工作区根路径保存环境名称，避免切换集合后索引串环境；兼容旧版全局索引自动迁移） |
 | `http_recent_workspaces.json` | HTTP 最近打开的工作区（路径、使用次数、最近使用时间，最多 20 条；用于常用工作区选择列表） |
-| `session.json` | 会话恢复：当前标签页、Docker 子视图与当前连接（context / Podman / 远程后端）、HTTP 工作区与请求编辑状态（按 `http_workspace` 隔离）、Git 子视图与仓库列表、GitHub 子视图（Summary / Pulls / Issues / Actions）与 Pulls / Issues 过滤条件、Todo 集合与看板选中项、Todo 搜索 / 标签过滤条件、SSH 选中主机、最近连接别名、主机集合与当前集合、命令行历史 |
+| `session.json` | 会话恢复：当前标签页、Docker 子视图与当前连接（context / Podman / 远程后端）、HTTP 工作区与请求编辑状态（按 `http_workspace` 隔离）、Git 子视图与仓库列表、GitHub 子视图（Summary / Pulls / Issues / Actions）与 Pulls / Issues 过滤条件、Todo 集合与看板选中项、Todo 搜索 / 标签过滤条件、SSH 选中主机、最近连接别名、主机集合与当前集合、主机备注、命令行历史；不保存密码或密钥内容 |
+| `ssh_hosts.json` | SSH 模块手动添加的连接（别名、主机、用户、端口、密钥路径；不保存密码或密钥内容，详见 [SSH 使用说明](modules/ssh.md#主机来源)） |
 | `update_check.json` | 最近一次更新检查时间与最新版本 tag 缓存 |
 | `config.json` | 主题色、刷新间隔、自动归档检查间隔、提醒轮询间隔、会话保存间隔、HTTP 工作目录 `http_work_dir`、常用工作区 `http_workspaces`、更新检查配置、全局键位 `keymap`、Git 分支前缀 `git_branch_prefixes`、AI 命令模板 `ai_command`、AI 草稿模型 `ai_model`、SSH 补充主机 `ssh_hosts` |
 
 HTTP 请求本身和环境变量直接保存在 OpenCollection 工作区目录中（`opencollection.yml`、`folder.yml`、`environments/*.yml` 与请求 `.yml` 文件），不会写入 `~/.xdeck/`。
-
-写入采用「临时文件 + rename」的原子写入方式，避免中途退出写坏文件。

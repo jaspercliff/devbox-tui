@@ -3,7 +3,7 @@
 use std::{
     io::{self, Read, Write},
     sync::{Arc, Condvar, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -71,12 +71,16 @@ impl PtySession {
         let killer = child.clone_killer();
 
         let reader_done = Arc::new((Mutex::new(false), Condvar::new()));
-        let reader_alias = alias.clone();
-        let reader_id = id;
-        let reader_tx = tx.clone();
+        let forward_alias = alias.clone();
+        let forward_id = id;
+        let forward_tx = tx.clone();
         let reader_done_flag = Arc::clone(&reader_done);
+        let (chunk_tx, chunk_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(PTY_READ_QUEUE_CHUNKS);
         tokio::task::spawn_blocking(move || {
-            pump_output(reader, reader_id, &reader_alias, &reader_tx);
+            pump_chunks(reader, |chunk| chunk_tx.send(chunk).is_ok());
+        });
+        tokio::task::spawn_blocking(move || {
+            forward_chunks(chunk_rx, forward_id, forward_alias, forward_tx);
             let (lock, cvar) = &*reader_done_flag;
             if let Ok(mut done) = lock.lock() {
                 *done = true;
@@ -170,35 +174,83 @@ impl Drop for PtySession {
     }
 }
 
-/// Forward every PTY read chunk immediately.
-///
-/// Holding small chunks until a size or time threshold stalls the tail of
-/// command output (e.g. `ls`) because the blocking `read` then waits for more
-/// data from an idle remote shell.
-pub(crate) fn pump_output<R: Read>(
-    mut reader: R,
-    session_id: u64,
-    alias: &str,
-    tx: &mpsc::UnboundedSender<Action>,
-) {
+/// Read PTY chunks and forward each one to `sink`; stop when `sink` returns false.
+pub(crate) fn pump_chunks<R: Read>(mut reader: R, mut sink: impl FnMut(Vec<u8>) -> bool) {
     let mut buffer = [0u8; TERMINAL_READ_CHUNK];
     loop {
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => {
-                if tx
-                    .send(Action::Ssh(SshAction::TerminalOutput {
-                        session_id,
-                        alias: alias.to_string(),
-                        bytes: buffer[..n].to_vec(),
-                    }))
-                    .is_err()
-                {
+                if !sink(buffer[..n].to_vec()) {
                     break;
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
+        }
+    }
+}
+
+/// Forward every PTY read chunk immediately (used by tests and low-latency paths).
+#[cfg(test)]
+pub(crate) fn pump_output<R: Read>(
+    reader: R,
+    session_id: u64,
+    alias: &str,
+    tx: &mpsc::UnboundedSender<Action>,
+) {
+    pump_chunks(reader, |bytes| {
+        tx.send(Action::Ssh(SshAction::TerminalOutput {
+            session_id,
+            alias: alias.to_string(),
+            bytes,
+        }))
+        .is_ok()
+    });
+}
+
+/// Coalesce PTY output into bounded bursts before sending it to the UI.
+///
+/// A short flush window (not coupled to the next `read`, so the tail of a
+/// command like `ls` is still delivered promptly) merges high-frequency output
+/// from programs such as `yes` or `tail -f`, while the pending buffer is capped
+/// so a slow UI cannot make memory grow without bound.
+pub(crate) fn forward_chunks(
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    session_id: u64,
+    alias: String,
+    tx: mpsc::UnboundedSender<Action>,
+) {
+    while let Ok(first) = rx.recv() {
+        let mut pending = first;
+        let deadline = Instant::now() + Duration::from_millis(PTY_OUTPUT_FLUSH_MS);
+        let mut disconnected = false;
+        while pending.len() < PTY_PENDING_MAX_BYTES {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(chunk) => pending.extend_from_slice(&chunk),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if tx
+            .send(Action::Ssh(SshAction::TerminalOutput {
+                session_id,
+                alias: alias.clone(),
+                bytes: pending,
+            }))
+            .is_err()
+        {
+            break;
+        }
+        if disconnected {
+            break;
         }
     }
 }

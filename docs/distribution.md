@@ -23,6 +23,7 @@
 | `xdeck_<version>_<amd64\|arm64>.deb` | Debian / Ubuntu 包，含 `/usr/bin/xdeck` 与 `/usr/bin/x` |
 | `xdeck-<version>-1.<x86_64\|aarch64>.rpm` | RPM 包，含 `/usr/bin/xdeck` 与 `/usr/bin/x` |
 | `checksums.txt` | 以上所有文件的 SHA-256（`sha256sum` 格式） |
+| `checksums.txt.sig` | 对 `checksums.txt` 的 Ed25519 SSHSIG 签名（`ssh-keygen -Y sign`，由 `XDECK_SIGNING_KEY` 生成，CI 发布前会用仓库内公钥自检） |
 
 `<target>` 取值为：
 
@@ -70,7 +71,7 @@ x update --force       # 即使版本不旧也强制重新安装最新 release
 1. 请求 `https://api.github.com/repos/jaspercliff/xdeck/releases/latest`。
 2. 比较 `tag_name` 与编译期版本 `CARGO_PKG_VERSION`。
 3. 按当前 OS / 架构 / libc（编译期 target）选择 `xdeck-<target>`。
-4. 下载该二进制与 `checksums.txt`，用 `ring` 的 SHA-256 校验，不匹配直接中止。
+4. 下载该二进制、`checksums.txt` 与 `checksums.txt.sig`：先用内置 Ed25519 公钥验证签名，再用 `ring` 的 SHA-256 校验二进制，任一步失败都直接中止。缺少签名文件的旧 release 默认拒绝安装，可用 `XDECK_ALLOW_UNSIGNED=1` 显式放行。
 5. 写入目标可执行文件同目录下的临时文件并设为 `0755`，再 `rename` 覆盖真实路径（会解析 `x -> xdeck` 软链接），实现原子替换。
 
 > 注意：`x update` 需要当前二进制所在目录可写。通过 apt / dnf / Homebrew 安装在系统或包管理目录时，请优先使用 `apt` / `dnf` / `brew` 升级。
@@ -109,12 +110,28 @@ rpm/
 | --- | --- | --- |
 | `HOMEBREW_TAP_TOKEN` | 更新 tap 时需要 | 对 `jaspercliff/homebrew-tap` 有 `contents: write` 权限的 PAT（fine-grained 或 classic 均可） |
 | `GPG_PRIVATE_KEY` | 仓库签名需要 | ASCII-armored、无口令的 GPG 私钥，用于签名 APT `InRelease` / `Release.gpg`、RPM 包与 DNF `repomd.xml.asc` |
+| `XDECK_SIGNING_KEY` | Release 资产签名（必须） | OpenSSH 格式 Ed25519 私钥（`ssh-keygen -t ed25519 -N ""`），用于生成 `checksums.txt.sig`；公钥固定在 [packaging/xdeck-signing.pub](../packaging/xdeck-signing.pub)、`src/update.rs` 与 `install.sh` 中，未配置时 release workflow 会失败而不是发布未签名资产 |
 
 GitHub Release 与 GHCR 推送使用自动提供的 `GITHUB_TOKEN`，无需额外 secret（需要在仓库设置中允许 Actions 写入 Packages；默认允许）。首次推送镜像后，如需匿名 `docker pull`，到仓库 **Packages → xdeck → Package settings** 将可见性设为 **Public**。
 
 Homebrew tap 仓库需要提前存在：`https://github.com/jaspercliff/homebrew-tap`，公式写入其 `Formula/xdeck.rb`。
 
-#### 生成仓库签名密钥
+#### 生成 Release 资产签名密钥
+
+`checksums.txt.sig` 使用 `ssh-keygen -Y sign` 生成的 Ed25519 SSHSIG 签名，公钥已内置于程序与安装脚本（校验只需 `ssh-keygen`，不依赖 OpenSSL 版本）。当前公钥对应的私钥需保存为仓库 secret `XDECK_SIGNING_KEY`（OpenSSH 私钥文本，例如 `gh secret set XDECK_SIGNING_KEY < xdeck-release-signing-key`）；本地生成的临时私钥不要提交到仓库。
+
+若需轮换密钥，重新生成后同时更新三处公钥并重新发布：
+
+```bash
+ssh-keygen -t ed25519 -N "" -C "xdeck release signing" -f xdeck-release-signing-key
+cp xdeck-release-signing-key.pub packaging/xdeck-signing.pub
+# 从 OpenSSH 公钥提取原始 32 字节 Ed25519 公钥十六进制
+python3 -c 'import base64,struct;b=base64.b64decode(open("packaging/xdeck-signing.pub").read().split()[1]);i=19;print(b[i:i+32].hex())'
+```
+
+最后一行输出的 64 位十六进制即 `src/update.rs` 的 `RELEASE_PUBLIC_KEY_HEX`（同时替换 `install.sh` 中内嵌的整行公钥）。发布 workflow 还会为构建产物生成 GitHub Artifact Attestation（`gh attestation verify <file> --repo jaspercliff/xdeck` 可校验来源）。
+
+### 生成仓库签名密钥
 
 ```bash
 export GNUPGHOME="$(mktemp -d)"
@@ -220,4 +237,4 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 
 ## 6. 安装脚本
 
-根目录的 `install.sh` 默认从 GitHub Release 下载最新预编译二进制（Linux 优先 musl 静态版），并用 `checksums.txt` 校验 SHA-256；指定 `--from-source` 时回退到本地 `cargo build --release --locked`。脚本支持 `--version`、`INSTALL_DIR`、`XDECK_ALIAS` 等配置，详见 [安装文档](installation.md)。
+根目录的 `install.sh` 默认从 GitHub Release 下载最新预编译二进制（Linux 优先 musl 静态版），先验证 `checksums.txt.sig` 的 Ed25519 签名，再用 `checksums.txt` 校验 SHA-256；指定 `--from-source` 时回退到本地 `cargo build --release --locked`。脚本支持 `--version`、`INSTALL_DIR`、`XDECK_ALIAS`、`XDECK_ALLOW_UNSIGNED` 等配置，详见 [安装文档](installation.md)。

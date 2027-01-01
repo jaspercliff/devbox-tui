@@ -2,6 +2,8 @@ use std::process::Stdio;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+use std::time::Duration;
+
 use super::*;
 
 pub const LABEL_COMPOSE_PROJECT: &str = "com.docker.compose.project";
@@ -270,22 +272,40 @@ impl DockerClient {
         };
         let mut lines = BufReader::new(stdout).lines();
         let name = project.name.clone();
+        let mut batch: Vec<String> = Vec::with_capacity(LOG_BATCH_MAX_LINES);
+        let flush = |batch: &mut Vec<String>| {
+            if batch.is_empty() {
+                return;
+            }
+            let _ = tx.send(Action::Docker(DockerAction::ComposeLogLines {
+                project: name.clone(),
+                lines: std::mem::take(batch),
+            }));
+        };
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => {
+                    flush(&mut batch);
                     let _ = child.kill().await;
                     break;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(LOG_BATCH_FLUSH_MS)), if !batch.is_empty() => {
+                    flush(&mut batch);
                 }
                 line = lines.next_line() => {
                     match line {
                         Ok(Some(line)) => {
-                            let _ = tx.send(Action::Docker(DockerAction::ComposeLogLine {
-                                project: name.clone(),
-                                line,
-                            }));
+                            batch.push(line);
+                            if batch.len() >= LOG_BATCH_MAX_LINES {
+                                flush(&mut batch);
+                            }
                         }
-                        Ok(None) => break,
+                        Ok(None) => {
+                            flush(&mut batch);
+                            break;
+                        }
                         Err(e) => {
+                            flush(&mut batch);
                             let _ = tx.send(Action::Docker(DockerAction::ComposeLogEnded {
                                 project: name.clone(),
                                 error: Some(e.to_string()),

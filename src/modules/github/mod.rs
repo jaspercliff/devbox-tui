@@ -1,3 +1,4 @@
+mod ai;
 pub mod client;
 pub(crate) mod constants;
 mod module;

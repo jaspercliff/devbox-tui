@@ -293,6 +293,10 @@ pub struct GitHubModule {
     pub external_edit: Option<GitHubExternalEdit>,
     pub error_modal: Option<GitHubErrorModal>,
     pub log_viewer: Option<GitHubLogViewer>,
+    /// Streaming AI issue / PR summary viewer (`a` / `:ai`).
+    pub ai_viewer: Option<crate::modules::ai::AiViewer>,
+    /// Monotonic AI request id; older chunks are discarded.
+    pub ai_seq: u64,
 
     pub contrib_year: i32,
     pub contrib_years: Vec<i32>,
@@ -356,6 +360,8 @@ impl GitHubModule {
             external_edit: None,
             error_modal: None,
             log_viewer: None,
+            ai_viewer: None,
+            ai_seq: 0,
             contrib_year: current_year,
             contrib_years,
             contributions: None,

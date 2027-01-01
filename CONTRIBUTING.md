@@ -23,7 +23,7 @@
 
 - 操作系统与终端（例如 macOS 15 / iTerm2、Ubuntu 24.04 / kitty）
 - 终端尺寸（如有界面错位）
-- 复现步骤：按了哪些键、在哪个模块（`1`–`5`）
+- 复现步骤：按了哪些键、在哪个模块（`1`–`7`）
 - 实际结果与期望结果
 - 相关日志、错误信息或截图
 - 涉及 Docker / Git / HTTP 时，说明对应的本机环境（Docker daemon 版本、请求目录格式等）
@@ -32,7 +32,7 @@
 
 ## 提出功能建议
 
-欢迎通过 Issue 描述你的使用场景和期望行为，而不仅仅是「加一个功能」。说明它解决什么问题、在现有六个模块（Todo / Docker / HTTP / Git / Utils / SSH）中处于什么位置，会更容易被采纳。
+欢迎通过 Issue 描述你的使用场景和期望行为，而不仅仅是「加一个功能」。说明它解决什么问题、在现有七个模块（Todo / Docker / HTTP / Git / GitHub / Utils / SSH）中处于什么位置，会更容易被采纳。
 
 ## 提交代码
 
@@ -55,17 +55,17 @@
 
 ## 开发环境
 
-需要 Rust stable 工具链（edition 2024，建议 Rust 1.85+）以及本机可用的 `git`；Docker 模块需要可访问的 Docker daemon。
+需要 Rust stable 工具链（edition 2024，建议 Rust 1.88+）以及本机可用的 `git`；Docker 模块需要可访问的 Docker daemon。
 
 ```bash
-cargo fmt --all -- --check      # 格式检查（建议提交前执行 cargo fmt）
+cargo fmt --all -- --check      # 格式检查（CI 同样执行）
 cargo clippy --all-targets -- -D warnings   # 与 CI 一致，警告视为错误
 cargo test --all-targets        # 单元测试
 cargo build --release           # release 构建（约 2.5 MB）
 cargo run --release             # 本地运行
 ```
 
-CI（`.github/workflows/ci.yml`）会在每个 push / PR 上执行 Clippy（`-D warnings`）和全部测试，请确保本地同样通过。
+CI（`.github/workflows/ci.yml`）会在每个 push / PR 上执行格式检查、Clippy（`-D warnings`）、全部测试（Ubuntu + macOS）、MSRV 1.88 检查与依赖漏洞审计，请确保本地同样通过。
 
 更多使用说明与模块细节见 [README.md](README.md) 与 [docs/](docs/README.md)（含 [键位与命令手册](docs/keybindings.md)、[HTTP 进阶指南](docs/http-guide.md)、[架构说明](docs/architecture.md)）。
 

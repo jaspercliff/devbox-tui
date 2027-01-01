@@ -1708,3 +1708,43 @@ fn host_add_dialog_edits_fields_and_rejects_invalid_submit() {
     assert!(module.handle_command(CMD_SSH_ADD, &tx));
     assert!(matches!(module.dialog, SshDialog::HostAdd { .. }));
 }
+
+#[test]
+fn pty_forward_chunks_coalesces_bursts_with_bounded_batches() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (chunk_tx, chunk_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+    let handle = std::thread::spawn(move || {
+        super::pty::forward_chunks(chunk_rx, 3, "dev".to_string(), tx);
+    });
+
+    let chunk = vec![b'x'; 4096];
+    let mut sent = 0usize;
+    for _ in 0..24 {
+        chunk_tx.send(chunk.clone()).unwrap();
+        sent += chunk.len();
+    }
+    chunk_tx.send(b"tail".to_vec()).unwrap();
+    sent += 4;
+    drop(chunk_tx);
+    handle.join().unwrap();
+
+    let mut batches = Vec::new();
+    while let Ok(Action::Ssh(SshAction::TerminalOutput {
+        session_id, bytes, ..
+    })) = rx.try_recv()
+    {
+        assert_eq!(session_id, 3);
+        assert!(
+            bytes.len() <= super::constants::PTY_PENDING_MAX_BYTES + 4096,
+            "batch exceeded bounded size: {}",
+            bytes.len()
+        );
+        batches.push(bytes);
+    }
+    assert!(
+        batches.len() >= 2,
+        "burst should be coalesced into multiple bounded batches"
+    );
+    assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), sent);
+    assert!(batches.concat().ends_with(b"tail"));
+}

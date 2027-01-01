@@ -36,6 +36,8 @@
 - Body 标签按 `Space b` / `Space B` 循环切换类型（反向），表单模式下 `a` 新增字段、`i`/`Enter` 编辑、`f` 切换普通字段 / 文件字段（文件字段填本地路径，发送时作为文件上传）、`t` 启用/禁用、`x` 删除；Body 标签按 `=` 格式化 JSON，`i`/`Enter` 进入 Raw 编辑
 - 环境变量：`Space e` 打开环境管理（`h`/`l` 切换当前环境、`o` 新建环境、`r` 重命名环境、`dd` 删除环境、`j`/`k` 选择变量、`a` 新增变量、`i`/`Enter` 编辑变量、`Space` 启用/禁用变量、`x` 删除变量），支持 `{{var}}` 替换，多环境切换；请求级 `runtime.variables` 可覆盖环境值；环境定义读写当前集合的 `environments/*.yml`；激活环境按工作区保存环境名称，切换集合互不干扰
 - 发送与取消（`Space s` / `Esc`），响应 JSON 高亮、状态码/耗时/大小、搜索（`/`，`n`/`N` 跳转匹配）、Headers 查看；`y` 复制响应体到剪贴板（请求失败时复制错误信息）
+- **cURL 复制 / 导入**：`Space c`（或 `:curl`）将当前请求按激活环境替换变量后生成可执行的 `curl` 命令复制到剪贴板（方法、URL/查询参数、请求头、Bearer/Basic/API Key 认证以及 JSON / 文本 / 表单 / multipart / 文件 Body 都会包含）；`Space C`（或 `:curl -i`）打开输入框粘贴 `curl` 命令并导入为当前请求（支持 `-X`、`-H`、`-d`/`--data-raw`/`--data-urlencode`/`--data-binary`、`-F`、`-u`、`-b`、`-A`、`-G`、多行 `\` 续行与引号），也可直接 `:curl <命令>` 导入
+- **AI 响应分析**：`Space i`（或 `:ai`）把当前请求与最新响应（状态、耗时、响应头、Body；请求失败时分析错误）交给配置的 AI 命令（默认 `opencode run`），结果以流式输出显示在可滚动查看器中（`j`/`k`、`gg`/`G` 滚动，`y` 复制，`Esc`/`q` 关闭）
 - 保存响应：Response 窗格按 `Space w`（或 `:saveresponse`）把原始响应体保存到文件
 - 响应变量提取：`:extract <json.path> [env_var]` 自动从最新 JSON 响应中提取字段（如 `data.access_token`）写入当前激活环境的 `{{var}}`
 - 四窗格导航：`Ctrl+h/j/k/l`、`Ctrl+w` 前缀或 `Tab` / `Shift+Tab` 切换侧栏 / URL / 请求 / 响应
@@ -60,6 +62,8 @@
 | `Space D` | 在 Neovim / `$EDITOR` 中编辑当前请求 doc（保留 `x-code` 标记） |
 | `Space Y` | 在 Neovim / `$EDITOR` 中打开当前请求的 `.yml`（未保存请求先落盘，保存后重新解析） |
 | `Space V` | 在 Neovim / `$EDITOR` 中查看最新响应体（临时文件，不写回） |
+| `Space c` / `Space C` | 复制当前请求为 `curl` 命令 / 打开输入框导入 `curl` 命令 |
+| `Space i` | AI 分析最新响应或请求错误（流式查看器） |
 | `gd` | 跳转到当前请求绑定的后端源码（`$EDITOR`，默认 `nvim +行号`；Neovim 嵌入模式下经 RPC 打开） |
 | `gl` | 打开 fzf-lua 风格源码选择器：模糊过滤类 / 方法并预览源码，`Enter` 绑定（`manual:true`）并保存，`Esc` 取消 |
 | `y` | 复制响应体到剪贴板；请求失败（显示 `Error:`）时复制报错信息 |
@@ -111,6 +115,8 @@
 ## 常用命令
 
 - `:send` / `:s`：发送当前请求
+- `:curl`：复制当前请求为 `curl` 命令；`:curl -i` 打开导入输入框；`:curl <命令>` 直接导入
+- `:ai`：AI 分析最新响应或请求错误（流式查看器）
 - `:w` / `:write`：保存当前请求到工作区
 - `:env [名称|none]`：打开环境管理弹窗，或直接切换环境
 - `:extract <json.path> [变量名]`：从最新 JSON 响应提取字段写入当前环境

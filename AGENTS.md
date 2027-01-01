@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`xdeck`：Rust（edition 2024，stable 1.85+）TUI 工作台，ratatui 0.29 + crossterm 0.28 + tokio 1（current_thread）。保持轻量：release 单文件约 2.5 MB、常驻内存约 9 MB。
+`xdeck`：Rust（edition 2024，stable 1.88+）TUI 工作台，ratatui 0.29 + crossterm 0.28 + tokio 1（current_thread）。保持轻量：release 单文件约 2.5 MB、常驻内存约 9 MB。
 
 ## 架构约束
 - 单向 Action-Event：`src/main.rs` 用 `tokio::select!` 监听 250ms tick、终端事件与 `Action` 通道；各模块实现 `src/modules/mod.rs` 的 `Module` trait，只消费自己的 `Action` 并经 `tx` 回传。

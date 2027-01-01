@@ -1702,11 +1702,13 @@ async fn test_contribution_switch_tab_and_refresh_guards() {
     m.contrib_seq = 7;
     m.contrib_loading = true;
     m.pending = 1;
+    let mut calendar = sample_contributions();
+    calendar.year = m.contrib_year;
     m.update(
         &Action::GitHub(GitHubAction::ContributionsLoaded {
             seq: 7,
             year: m.contrib_year,
-            result: Ok(sample_contributions()),
+            result: Ok(calendar),
         }),
         &tx,
     );

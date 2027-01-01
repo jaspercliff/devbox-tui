@@ -75,6 +75,10 @@ pub fn render_docker(module: &mut DockerModule, frame: &mut Frame, area: Rect) {
     }
 
     render_modal(module, frame, area);
+
+    if let Some(viewer) = &module.ai_viewer {
+        viewer.render(frame, area);
+    }
 }
 
 pub(super) fn header_pill(label: String, active: bool) -> Span<'static> {

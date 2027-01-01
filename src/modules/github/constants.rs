@@ -376,6 +376,7 @@ pub const KEYBINDINGS_PULLS: &[(&str, &str)] = &[
     ("c", "Checkout PR branch"),
     ("m", "Merge PR"),
     ("x / X", "Close / reopen PR"),
+    ("a", "AI summary"),
     ("o", "Open in browser"),
     ("r", "Refresh"),
 ];
@@ -389,6 +390,7 @@ pub const KEYBINDINGS_ISSUES: &[(&str, &str)] = &[
     ("n", "New issue"),
     ("c", "Comment on issue"),
     ("x / X", "Close / reopen issue"),
+    ("a", "AI summary"),
     ("o", "Open in browser"),
     ("r", "Refresh"),
 ];

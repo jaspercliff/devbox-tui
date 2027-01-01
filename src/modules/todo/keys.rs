@@ -619,6 +619,10 @@ impl TodoModule {
                 true
             }
             TodoModal::Subtasks { id, mut selected } => {
+                if crate::modules::ai::is_trigger_key(&key) {
+                    self.request_ai_subtasks(id, tx);
+                    return true;
+                }
                 let Some((len, subtasks)) = self
                     .store
                     .items
@@ -809,7 +813,14 @@ impl TodoModule {
                 }
                 true
             }
+            TodoModal::AiSubtasks { id, viewer } => {
+                self.handle_ai_subtasks_key(id, viewer, key, tx)
+            }
             TodoModal::Detail { id, mut scroll } => {
+                if crate::modules::ai::is_trigger_key(&key) {
+                    self.request_ai_subtasks(id, tx);
+                    return true;
+                }
                 match key.code {
                     KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {}
                     KeyCode::Char('j') | KeyCode::Down => {

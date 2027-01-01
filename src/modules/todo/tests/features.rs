@@ -20,6 +20,35 @@ fn find(m: &TodoModule, id: u64) -> &TodoItem {
 // ── Correctness fixes ─────────────────────────────────────────────────────
 
 #[test]
+fn test_ai_subtasks_apply_and_enter_key_adds_subtasks() {
+    let mut first = item(1, "发布版本", TodoStatus::Todo);
+    first.subtasks.push(Subtask {
+        title: "写测试".to_string(),
+        done: false,
+    });
+    let (mut m, tx, _rx) = module_with(vec![first]);
+
+    // Pure apply skips existing titles and duplicates.
+    assert_eq!(m.apply_ai_subtasks(1, "- 写测试\n- 补文档\n1. 打 tag\n"), 2);
+    assert_eq!(find(&m, 1).subtasks.len(), 3);
+
+    // Enter in the AI viewer modal applies the streamed text.
+    let mut viewer = crate::modules::ai::AiViewer::new("AI", 7);
+    viewer.append_chunk("- 发布到 homebrew\n- 通知团队");
+    viewer.finish(Ok("- 发布到 homebrew\n- 通知团队".to_string()));
+    m.modal = TodoModal::AiSubtasks { id: 1, viewer };
+    m.handle_key(key(KeyCode::Enter), &tx);
+    let titles: Vec<&str> = find(&m, 1)
+        .subtasks
+        .iter()
+        .map(|s| s.title.as_str())
+        .collect();
+    assert!(titles.contains(&"发布到 homebrew"));
+    assert!(titles.contains(&"通知团队"));
+    assert!(matches!(m.modal, TodoModal::Subtasks { id: 1, .. }));
+}
+
+#[test]
 fn test_rename_parses_inline_tags_and_keeps_existing() {
     let mut first = item(1, "old", TodoStatus::Todo);
     first.tags = vec!["keep".to_string()];

@@ -252,6 +252,23 @@ impl HttpModule {
                 }
                 _ => {}
             },
+            InputMode::ImportCurl { buffer } => match key.code {
+                KeyCode::Esc => {
+                    self.input_mode = InputMode::Normal;
+                }
+                KeyCode::Enter => {
+                    let command = buffer.clone();
+                    self.input_mode = InputMode::Normal;
+                    self.import_curl_command(&command, tx);
+                }
+                KeyCode::Backspace => {
+                    buffer.pop();
+                }
+                KeyCode::Char(c) => {
+                    buffer.push(c);
+                }
+                _ => {}
+            },
             InputMode::SearchingResponse => match key.code {
                 KeyCode::Esc => {
                     self.reset_response_search();

@@ -1,3 +1,4 @@
+mod ai;
 mod archive;
 mod board;
 mod branch;

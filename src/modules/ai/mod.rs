@@ -3,11 +3,15 @@
 
 pub mod constants;
 pub mod prompts;
+pub mod viewer;
+
+pub use viewer::AiViewer;
 
 use std::path::Path;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
 use constants::*;
@@ -18,8 +22,8 @@ use constants::*;
 /// (default `opencode run --format json ...`); `{prompt}` / `{model}`
 /// placeholders are substituted per call. The child process is bounded by
 /// [`AI_TIMEOUT_SECS`] and killed on timeout or when the caller drops the
-/// future. Prompts must not require tool use; the diff titled input is
-/// embedded directly so the model answers in one step.
+/// future. Prompts must not require tool use; the input is embedded directly
+/// so the model answers in one step.
 ///
 /// For the default OpenCode command each run creates a top-level session; the
 /// session id is read back from the JSONL stream and deleted afterward so
@@ -27,9 +31,18 @@ use constants::*;
 /// parsing accepts both OpenCode JSONL events and plain-text stdout from other
 /// CLI tools.
 pub async fn generate(cwd: &Path, prompt: &str) -> Result<String, String> {
+    generate_stream(cwd, prompt, |_| {}).await
+}
+
+/// Like [`generate`], but invokes `on_chunk` with each incrementally parsed
+/// assistant text block / output line as it arrives.
+pub async fn generate_stream<F>(cwd: &Path, prompt: &str, mut on_chunk: F) -> Result<String, String>
+where
+    F: FnMut(&str) + Send,
+{
     let config = crate::config::get();
     let (program, args) = build_command(&config.ai_command, prompt, config.ai_model.as_deref())?;
-    let child = Command::new(&program)
+    let mut child = Command::new(&program)
         .args(&args)
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
@@ -39,22 +52,59 @@ pub async fn generate(cwd: &Path, prompt: &str) -> Result<String, String> {
         .spawn()
         .map_err(|err| format!("{ERR_AI_SPAWN_PREFIX}{program}{ERR_AI_DETAIL_SEPARATOR}{err}"))?;
 
-    let output = match tokio::time::timeout(
-        Duration::from_secs(AI_TIMEOUT_SECS),
-        child.wait_with_output(),
-    )
-    .await
-    {
-        Ok(Ok(output)) => output,
+    let Some(stdout) = child.stdout.take() else {
+        return Err(format!("{ERR_AI_WAIT_PREFIX}missing stdout pipe"));
+    };
+    let stderr_task = child.stderr.take().map(|mut stderr| {
+        tokio::spawn(async move {
+            let mut buf = String::new();
+            let _ = stderr.read_to_string(&mut buf).await;
+            buf
+        })
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(AI_TIMEOUT_SECS);
+    let mut reader = BufReader::new(stdout);
+    let mut stream = OutputStream::default();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = tokio::time::timeout_at(deadline, reader.read_line(&mut line)).await;
+        match read {
+            Err(_) => {
+                let _ = child.kill().await;
+                return Err(ERR_AI_TIMEOUT.to_string());
+            }
+            Ok(Err(err)) => {
+                let _ = child.kill().await;
+                return Err(format!("{ERR_AI_WAIT_PREFIX}{err}"));
+            }
+            Ok(Ok(0)) => break,
+            Ok(Ok(_)) => {
+                if let Some(chunk) = stream.feed_line(&line) {
+                    on_chunk(&chunk);
+                }
+            }
+        }
+    }
+
+    let status = match tokio::time::timeout_at(deadline, child.wait()).await {
+        Err(_) => {
+            let _ = child.kill().await;
+            return Err(ERR_AI_TIMEOUT.to_string());
+        }
         Ok(Err(err)) => return Err(format!("{ERR_AI_WAIT_PREFIX}{err}")),
-        Err(_) => return Err(ERR_AI_TIMEOUT.to_string()),
+        Ok(Ok(status)) => status,
+    };
+    let stderr = match stderr_task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => String::new(),
     };
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let archived = args.iter().any(|arg| arg == OPENCODE_ARCHIVED_FLAG);
     if !archived
         && is_opencode_program(&program)
-        && let Some(session_id) = parse_session_id(&stdout)
+        && let Some(session_id) = stream.session_id.clone()
     {
         // Cleanup must never delay handing the reply back to the UI: run the
         // second `opencode session delete` process in the background.
@@ -65,18 +115,87 @@ pub async fn generate(cwd: &Path, prompt: &str) -> Result<String, String> {
         });
     }
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = stdout.trim().to_string();
+    if !status.success() {
+        let stderr = stderr.trim().to_string();
+        let stdout = stream.raw_stdout.trim().to_string();
         let detail = if stderr.is_empty() { stdout } else { stderr };
         return Err(format!("{ERR_AI_FAILED}{detail}"));
     }
 
-    let text = extract_output(&stdout);
+    let text = stream.final_text();
     if text.trim().is_empty() {
         return Err(ERR_AI_EMPTY.to_string());
     }
     Ok(text)
+}
+
+/// Incremental parser for OpenCode JSONL events / plain-text stdout.
+#[derive(Debug, Default)]
+struct OutputStream {
+    /// `None` until the first non-empty line reveals the output format.
+    json_mode: Option<bool>,
+    parts: Vec<String>,
+    plain: String,
+    raw_stdout: String,
+    session_id: Option<String>,
+}
+
+impl OutputStream {
+    /// Feed one line (including trailing newline) and return the new text
+    /// chunk, if this line produced one.
+    fn feed_line(&mut self, line: &str) -> Option<String> {
+        let raw = line.trim_end_matches(['\r', '\n']);
+        self.raw_stdout.push_str(raw);
+        self.raw_stdout.push('\n');
+        if raw.trim().is_empty() {
+            if self.json_mode == Some(false) {
+                self.plain.push('\n');
+            }
+            return None;
+        }
+        if self.json_mode != Some(false)
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.trim())
+            && value.get(FIELD_TYPE).is_some()
+        {
+            self.json_mode = Some(true);
+            if self.session_id.is_none()
+                && let Some(id) = value.get(FIELD_SESSION_ID).and_then(|v| v.as_str())
+                && !id.is_empty()
+            {
+                self.session_id = Some(id.to_string());
+            }
+            if value.get(FIELD_TYPE).and_then(|v| v.as_str()) == Some(EVENT_TEXT)
+                && let Some(text) = value.pointer(POINTER_PART_TEXT).and_then(|v| v.as_str())
+            {
+                let text = text.trim();
+                if !text.is_empty() {
+                    self.parts.push(text.to_string());
+                    return Some(text.to_string());
+                }
+            }
+            return None;
+        }
+        if self.json_mode.is_none() {
+            self.json_mode = Some(false);
+        }
+        if self.json_mode == Some(false) {
+            let trimmed = raw.trim_end();
+            self.plain.push_str(trimmed);
+            self.plain.push('\n');
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        None
+    }
+
+    fn final_text(&self) -> String {
+        match self.json_mode {
+            Some(true) => self.parts.join(TEXT_JOINER),
+            Some(false) => self.plain.trim().to_string(),
+            None => String::new(),
+        }
+    }
 }
 
 /// Resolve a command template into `(program, args)` for one call.
@@ -182,6 +301,7 @@ async fn cleanup_session(program: &str, cwd: &Path, session_id: &str) {
 }
 
 /// Extract the session id from OpenCode's JSONL events (`sessionID` field).
+#[cfg(test)]
 pub fn parse_session_id(stdout: &str) -> Option<String> {
     for line in stdout.lines() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
@@ -203,6 +323,7 @@ pub fn is_trigger_key(key: &KeyEvent) -> bool {
 
 /// Extract assistant text parts from OpenCode's `--format json` JSONL stream.
 /// Non-JSON lines, step markers and tool events are ignored.
+#[cfg(test)]
 pub fn parse_run_output(stdout: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     for line in stdout.lines() {
@@ -225,6 +346,7 @@ pub fn parse_run_output(stdout: &str) -> String {
 /// when present, otherwise fall back to plain-text stdout for other CLI tools.
 /// A pure JSONL event stream without any text event yields an empty string
 /// (instead of leaking raw event JSON into the draft).
+#[cfg(test)]
 pub fn extract_output(stdout: &str) -> String {
     let parsed = parse_run_output(stdout);
     if !parsed.trim().is_empty() {
@@ -236,6 +358,7 @@ pub fn extract_output(stdout: &str) -> String {
     stdout.trim().to_string()
 }
 
+#[cfg(test)]
 fn is_event_line(line: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(line.trim())
         .ok()
@@ -376,6 +499,42 @@ mod tests {
     fn missing_session_id_returns_none() {
         assert!(parse_session_id("{\"type\":\"step_finish\"}\n").is_none());
         assert!(parse_session_id("").is_none());
+    }
+
+    #[test]
+    fn output_stream_emits_json_text_chunks_and_session_incrementally() {
+        let mut stream = OutputStream::default();
+        assert_eq!(
+            stream.feed_line("{\"type\":\"step_start\",\"sessionID\":\"ses_1\",\"part\":{}}\n"),
+            None
+        );
+        assert_eq!(
+            stream.feed_line("{\"type\":\"text\",\"part\":{\"text\":\"第一段\"}}\n"),
+            Some("第一段".to_string())
+        );
+        assert_eq!(
+            stream.feed_line("{\"type\":\"tool\",\"part\":{\"text\":\"ignored\"}}\n"),
+            None
+        );
+        assert_eq!(
+            stream.feed_line("{\"type\":\"text\",\"part\":{\"text\":\"第二段\"}}\n"),
+            Some("第二段".to_string())
+        );
+        assert_eq!(stream.final_text(), "第一段\n第二段");
+        assert_eq!(stream.session_id.as_deref(), Some("ses_1"));
+        assert!(stream.raw_stdout.contains("step_start"));
+    }
+
+    #[test]
+    fn output_stream_falls_back_to_plain_lines() {
+        let mut stream = OutputStream::default();
+        assert_eq!(
+            stream.feed_line("plain line\n"),
+            Some("plain line".to_string())
+        );
+        assert_eq!(stream.feed_line("second\n"), Some("second".to_string()));
+        assert_eq!(stream.feed_line("\n"), None);
+        assert_eq!(stream.final_text(), "plain line\nsecond");
     }
 
     #[test]

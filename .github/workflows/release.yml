@@ -15,6 +15,10 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -38,13 +42,13 @@ jobs:
             os: ubuntu-22.04
             kind: zigbuild
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}
 
@@ -62,13 +66,13 @@ jobs:
 
       - name: Install Zig
         if: matrix.kind == 'zigbuild'
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.13.0
 
       - name: Install cargo-zigbuild
         if: matrix.kind == 'zigbuild'
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: cargo-zigbuild
 
@@ -127,7 +131,12 @@ jobs:
           tar -czf "dist/xdeck-${target}.tar.gz" -C staging xdeck
           rm -rf staging
 
-      - uses: actions/upload-artifact@v4
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: dist/*
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: xdeck-${{ matrix.target }}
           path: dist/*
@@ -138,9 +147,9 @@ jobs:
     needs: build
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           pattern: xdeck-*
@@ -154,7 +163,7 @@ jobs:
       - name: Build packages
         run: bash packaging/build-linux-packages.sh "${GITHUB_REF_NAME#v}" dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: packages
           path: |
@@ -169,15 +178,15 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           pattern: xdeck-*
           merge-multiple: true
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: packages
           path: dist
@@ -194,8 +203,26 @@ jobs:
             done > checksums.txt
           cat checksums.txt
 
+      - name: Sign checksums.txt
+        env:
+          XDECK_SIGNING_KEY: ${{ secrets.XDECK_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${XDECK_SIGNING_KEY:-}" ]; then
+            echo "::error::XDECK_SIGNING_KEY secret is not configured; refusing to publish an unsigned release." >&2
+            exit 1
+          fi
+          key="$RUNNER_TEMP/xdeck-signing-key"
+          (umask 077; printf '%s\n' "$XDECK_SIGNING_KEY" > "$key")
+          ssh-keygen -Y sign -f "$key" -n xdeck-release dist/checksums.txt
+          rm -f "$key"
+          printf 'xdeck ' > "$RUNNER_TEMP/allowed_signers"
+          cat packaging/xdeck-signing.pub >> "$RUNNER_TEMP/allowed_signers"
+          ssh-keygen -Y verify -f "$RUNNER_TEMP/allowed_signers" -I xdeck \
+            -n xdeck-release -s dist/checksums.txt.sig < dist/checksums.txt
+
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*
           generate_release_notes: true
@@ -240,14 +267,14 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: xdeck-x86_64-unknown-linux-musl
           path: docker-artifacts/linux-amd64
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: xdeck-aarch64-unknown-linux-musl
           path: docker-artifacts/linux-arm64
@@ -260,16 +287,16 @@ jobs:
           mv docker-artifacts/linux-arm64/xdeck-aarch64-unknown-linux-musl docker/linux-arm64/xdeck
           chmod 0755 docker/linux-amd64/xdeck docker/linux-arm64/xdeck
 
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: packaging/docker/Dockerfile
@@ -286,9 +313,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: packages
           path: dist

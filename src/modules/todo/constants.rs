@@ -191,6 +191,15 @@ pub const MSG_BATCH_SUBTASK_SUFFIX: &str = " 项待办添加子任务";
 pub const MSG_BATCH_REMINDER_REPEAT_PREFIX: &str = "已更新 ";
 pub const MSG_BATCH_REMINDER_REPEAT_SUFFIX: &str = " 项待办的重复提醒";
 pub const CMD_SUBADD: &str = "subadd";
+pub const CMD_AI: &str = "ai";
+pub const MSG_AI_SUBTASKS_TITLE: &str = " AI 拆解子任务 ";
+pub const MSG_AI_SUBTASKS_HINT: &str =
+    "  Enter 应用 · j/k scroll · g/G top/bottom · y copy · Esc/q close ";
+pub const MSG_AI_STILL_RUNNING: &str = "AI 仍在生成，请稍候…";
+pub const MSG_AI_NO_SUBTASKS: &str = "AI 未返回可用的子任务";
+pub const MSG_AI_SUBTASKS_ADDED_PREFIX: &str = "已添加 ";
+pub const MSG_AI_SUBTASKS_ADDED_SUFFIX: &str = " 条子任务";
+pub const MSG_AI_NO_ITEMS: &str = "请先选择一条待办";
 pub const CMD_REMIND_BATCH: &str = "remind";
 pub const CMD_REPEAT: &str = "repeat";
 pub const KEY_MULTI: char = 'v';

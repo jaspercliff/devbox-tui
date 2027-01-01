@@ -96,6 +96,10 @@ pub enum InputMode {
     SaveResponse {
         buffer: String,
     },
+    /// Paste / type a `curl` command to import into the current request.
+    ImportCurl {
+        buffer: String,
+    },
     EnvModal {
         var_idx: usize,
         editing_kv: Option<(bool, String)>, // (editing_value, buffer)
@@ -178,6 +182,11 @@ pub struct HttpModule {
 
     /// Case-insensitive filter applied to Collections / History sidebar items.
     pub sidebar_search: String,
+
+    /// Streaming AI analysis viewer (`Space i` / `:ai`).
+    pub ai_viewer: Option<crate::modules::ai::AiViewer>,
+    /// Monotonic AI request id; older chunks are discarded.
+    pub ai_seq: u64,
 
     pub response: Option<HttpResponseData>,
     pub response_error: Option<String>,

@@ -132,6 +132,7 @@ Summary 底部固定一行 `Repository` 面板，复用 Git 模块与 GitHub 模
 
 | 按键 | 作用 |
 | --- | --- |
+| `a` | 对当前 PR 详情生成流式 AI 摘要（`j`/`k` 滚动、`y` 复制、`Esc`/`q` 关闭） |
 | `c` | 检出选中 PR 的分支（`gh pr checkout`，成功后刷新列表并通知 Git 模块） |
 | `m` | 合并选中 PR（弹出确认框：`y` merge commit / `s` squash / `r` rebase / `Esc` 取消） |
 | `x` | 关闭选中 PR（确认框内 `y` / `Y` / `Enter` 确认，`n` / `Esc` 取消） |
@@ -141,6 +142,7 @@ Summary 底部固定一行 `Repository` 面板，复用 Git 模块与 GitHub 模
 
 | 按键 | 作用 |
 | --- | --- |
+| `a` | 对当前 Issue 详情生成流式 AI 摘要（`j`/`k` 滚动、`y` 复制、`Esc`/`q` 关闭） |
 | `n` | 新建 Issue（输入弹窗，需已成功识别仓库） |
 | `c` | 评论选中 Issue（输入弹窗） |
 | `x` | 关闭选中 Issue（确认框） |
@@ -174,6 +176,7 @@ Summary 底部固定一行 `Repository` 面板，复用 Git 模块与 GitHub 模
 | 评论输入 | 直接输入多行评论，`Ctrl+E` 在外部编辑器（`$EDITOR` / 宿主 Neovim）中编辑正文、保存后回写，`Ctrl+S` 提交（空内容会提示必填），`Esc` 取消 |
 | 新建 Issue | `Title` 与 `Body` 两个字段：`Tab` / `Enter` 从标题切到正文，正文内 `Tab` 切回标题；`Ctrl+E` 在外部编辑器中编辑正文、保存后回写；`Ctrl+S` 提交（标题为空会提示必填），`Esc` 取消 |
 | Run 日志查看器 | `j` / `k`、`↑` / `↓` 滚动，`Ctrl+d` / `Ctrl+u` 或 `PgDn` / `PgUp` 翻页，`gg` / `G` 顶部 / 底部，`Esc` / `q` 关闭 |
+| AI 摘要查看器 | Pulls / Issues 详情焦点按 `a`（或 `:ai`）流式生成 Issue / PR 摘要；`j` / `k`、`g` / `G` 滚动，`y` 复制，`Esc` / `q` 关闭 |
 
 ## `:` 命令
 
@@ -185,6 +188,7 @@ Summary 底部固定一行 `Repository` 面板，复用 Git 模块与 GitHub 模
 | `:issues` | 切到 Issues 子视图 |
 | `:actions` / `:runs` | 切到 Actions 子视图 |
 | `:contributions` / `:contrib` | 切到 Summary 首页（贡献热力图） |
+| `:ai` | 对当前 Issue / PR 详情生成流式 AI 摘要（同 `a`） |
 
 顶层切换：全局 `5`、`:5`、`:github` 或命令行 `x github`。
 

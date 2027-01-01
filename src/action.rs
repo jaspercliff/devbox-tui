@@ -111,6 +111,13 @@ pub enum TodoAction {
         seq: u64,
         result: Result<String, String>,
     },
+    /// Incremental AI output for the subtask-splitting viewer.
+    AiChunk { seq: u64, chunk: String },
+    /// Final AI result for the subtask-splitting viewer.
+    AiFinished {
+        seq: u64,
+        result: Result<String, String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +182,11 @@ pub enum GitAction {
         seq: u64,
         result: Result<String, String>,
     },
+    /// Incremental AI output chunk for the explain / review / PR viewer.
+    AiTextChunk {
+        seq: u64,
+        chunk: String,
+    },
     /// Result of removing a worktree (surfaced as a reason modal on failure).
     WorktreeRemoveFinished {
         path: String,
@@ -209,6 +221,13 @@ pub enum HttpAction {
     ApiSyncFinished {
         result: Result<crate::ocgen::SyncOutcome, String>,
     },
+    /// Incremental AI output for the response analysis viewer.
+    AiChunk { seq: u64, chunk: String },
+    /// Final AI result for the response analysis viewer.
+    AiFinished {
+        seq: u64,
+        result: Result<String, String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -222,9 +241,9 @@ pub enum DockerAction {
         container_id: String,
         result: Result<ContainerDetail, String>,
     },
-    LogLine {
+    LogLines {
         container_id: String,
-        line: String,
+        lines: Vec<String>,
     },
     LogStreamEnded {
         container_id: String,
@@ -260,10 +279,9 @@ pub enum DockerAction {
         request_id: u64,
         result: Result<Vec<crate::modules::docker::client::ContainerFileEntry>, String>,
     },
-    /// Compose project log line.
-    ComposeLogLine {
+    ComposeLogLines {
         project: String,
-        line: String,
+        lines: Vec<String>,
     },
     ComposeLogEnded {
         project: String,
@@ -278,6 +296,16 @@ pub enum DockerAction {
     ConnectionChanged {
         name: String,
         result: Result<crate::modules::docker::client::DockerClient, String>,
+    },
+    /// Incremental AI output for the log summary viewer.
+    AiChunk {
+        seq: u64,
+        chunk: String,
+    },
+    /// Final AI result for the log summary viewer.
+    AiFinished {
+        seq: u64,
+        result: Result<String, String>,
     },
 }
 
@@ -333,5 +361,12 @@ pub enum GitHubAction {
         result: Result<String, GhError>,
         refresh: bool,
         refresh_git: bool,
+    },
+    /// Incremental AI output for the issue / PR summary viewer.
+    AiChunk { seq: u64, chunk: String },
+    /// Final AI result for the issue / PR summary viewer.
+    AiFinished {
+        seq: u64,
+        result: Result<String, String>,
     },
 }

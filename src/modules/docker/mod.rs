@@ -60,11 +60,14 @@ impl Module for DockerModule {
         self.filter_mode
             || self.log_search_mode
             || self.confirm_modal.is_some()
+            || self.ai_viewer.is_some()
             || !matches!(self.modal, DockerModal::None)
     }
 
     fn vim_mode(&self) -> VimMode {
-        if self.filter_mode || self.log_search_mode {
+        if self.ai_viewer.is_some() {
+            VimMode::Command
+        } else if self.filter_mode || self.log_search_mode {
             VimMode::Search
         } else if matches!(
             self.modal,
@@ -184,6 +187,7 @@ impl Module for DockerModule {
             ("s/R/p", "启停/重启/暂停"),
             ("e/E", "Shell/Exec（Compose 页 e 编辑 compose 文件）"),
             ("f/w/F", "文件/保存日志/跟随"),
+            ("a", "AI 总结日志"),
             ("v", "Compose 目录树分组"),
             ("b/X/N", "后端/Prune/运行容器"),
             ("r/C", "刷新/清空日志"),

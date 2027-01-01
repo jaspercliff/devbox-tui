@@ -54,6 +54,9 @@ pub fn render_github(module: &mut GitHubModule, frame: &mut Frame, area: Rect) {
         detail::render_detail_pane(module, frame, body[1]);
     }
     modals::render_modals(module, frame, area);
+    if let Some(viewer) = &module.ai_viewer {
+        viewer.render(frame, area);
+    }
 }
 
 fn header_block(module: &GitHubModule) -> Block<'static> {

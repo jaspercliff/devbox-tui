@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -20,6 +21,15 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASE_REPO: &str = "jaspercliff/xdeck";
 const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/jaspercliff/xdeck/releases/latest";
 const USER_AGENT: &str = concat!("xdeck/", env!("CARGO_PKG_VERSION"));
+const CHECKSUM_SIGNATURE_NAME: &str = "checksums.txt.sig";
+const ALLOW_UNSIGNED_ENV: &str = "XDECK_ALLOW_UNSIGNED";
+const RELEASE_SIGNING_NAMESPACE: &[u8] = b"xdeck-release";
+const SSHSIG_MAGIC: &[u8] = b"SSHSIG";
+const SSHSIG_VERSION: u32 = 1;
+const SSH_ED25519_ALG: &[u8] = b"ssh-ed25519";
+/// Raw Ed25519 public key corresponding to `packaging/xdeck-signing.pub`.
+const RELEASE_PUBLIC_KEY_HEX: &str =
+    "fa50d07a3aed94d9f7d9fe46dd51969cc1477f4465f1c016df738350673a9ef2";
 
 /// A simple `major.minor.patch` semantic version. Leading `v` and pre-release
 /// / build suffixes are accepted when parsing and ignored for ordering.
@@ -305,6 +315,12 @@ pub async fn run_self_update(check_only: bool, force: bool) -> Result<()> {
     let checksums =
         String::from_utf8(download(&client, &checksums_asset.browser_download_url).await?)
             .context("checksums.txt is not valid UTF-8")?;
+    let signature = match release.asset(CHECKSUM_SIGNATURE_NAME) {
+        Some(sig_asset) => Some(download(&client, &sig_asset.browser_download_url).await?),
+        None => None,
+    };
+    let allow_unsigned = env_truthy(ALLOW_UNSIGNED_ENV);
+    verify_checksum_signature(&checksums, signature.as_deref(), allow_unsigned)?;
     let expected = parse_checksum(&checksums, &asset.name)
         .ok_or_else(|| anyhow!("checksums.txt has no entry for {}", asset.name))?;
     let actual = sha256_hex(&bytes);
@@ -350,6 +366,166 @@ pub fn parse_checksum(contents: &str, name: &str) -> Option<String> {
     None
 }
 
+fn env_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn hex_bytes(hex: &str) -> Result<Vec<u8>> {
+    let hex = hex.trim();
+    if !hex.len().is_multiple_of(2) {
+        bail!("invalid hex string length");
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for pair in hex.as_bytes().chunks_exact(2) {
+        let text = std::str::from_utf8(pair).context("hex is not ASCII")?;
+        out.push(u8::from_str_radix(text, 16).context("invalid hex digit")?);
+    }
+    Ok(out)
+}
+
+fn decode_signature(signature: &[u8]) -> Result<Vec<u8>> {
+    let text = std::str::from_utf8(signature).context("signature is not valid UTF-8")?;
+    if text.contains("-----BEGIN SSH SIGNATURE-----") {
+        let encoded: String = text
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect::<Vec<_>>()
+            .join("");
+        return base64::prelude::BASE64_STANDARD
+            .decode(encoded.trim())
+            .context("invalid SSH signature armor");
+    }
+    base64::prelude::BASE64_STANDARD
+        .decode(text.trim())
+        .context("signature is not a valid SSH signature")
+}
+
+fn read_u32(data: &[u8], pos: &mut usize) -> Result<u32> {
+    let end = pos.checked_add(4).context("signature is truncated")?;
+    let bytes: [u8; 4] = data
+        .get(*pos..end)
+        .context("signature is truncated")?
+        .try_into()
+        .context("signature is truncated")?;
+    *pos = end;
+    Ok(u32::from_be_bytes(bytes))
+}
+
+fn read_string<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8]> {
+    let len = read_u32(data, pos)? as usize;
+    let end = pos.checked_add(len).context("signature is truncated")?;
+    let value = data.get(*pos..end).context("signature is truncated")?;
+    *pos = end;
+    Ok(value)
+}
+
+fn push_string(out: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+    let len = u32::try_from(bytes.len()).context("SSHSIG field too large")?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn sshsig_signed_data(
+    namespace: &[u8],
+    reserved: &[u8],
+    hash_algorithm: &[u8],
+    message: &[u8],
+) -> Result<Vec<u8>> {
+    let digest = match hash_algorithm {
+        b"sha512" => ring::digest::digest(&ring::digest::SHA512, message),
+        b"sha256" => ring::digest::digest(&ring::digest::SHA256, message),
+        other => bail!(
+            "unsupported SSHSIG hash algorithm: {}",
+            String::from_utf8_lossy(other)
+        ),
+    };
+    let mut out = Vec::with_capacity(96 + digest.as_ref().len());
+    out.extend_from_slice(SSHSIG_MAGIC);
+    push_string(&mut out, namespace)?;
+    push_string(&mut out, reserved)?;
+    push_string(&mut out, hash_algorithm)?;
+    push_string(&mut out, digest.as_ref())?;
+    Ok(out)
+}
+
+fn verify_sshsig_signature(signature: &[u8], message: &[u8]) -> Result<()> {
+    let expected_key = hex_bytes(RELEASE_PUBLIC_KEY_HEX)?;
+    let mut pos = 0;
+    if signature.get(..SSHSIG_MAGIC.len()) != Some(SSHSIG_MAGIC) {
+        bail!("signature is not an SSHSIG document");
+    }
+    pos += SSHSIG_MAGIC.len();
+    let version = read_u32(signature, &mut pos)?;
+    if version != SSHSIG_VERSION {
+        bail!("unsupported SSHSIG version {version}");
+    }
+    let public_key_blob = read_string(signature, &mut pos)?;
+    let namespace = read_string(signature, &mut pos)?;
+    let reserved = read_string(signature, &mut pos)?;
+    let hash_algorithm = read_string(signature, &mut pos)?;
+    let signature_blob = read_string(signature, &mut pos)?;
+    if pos != signature.len() {
+        bail!("signature has trailing bytes");
+    }
+    if namespace != RELEASE_SIGNING_NAMESPACE {
+        bail!("unexpected signature namespace");
+    }
+
+    let mut key_pos = 0;
+    let key_alg = read_string(public_key_blob, &mut key_pos)?;
+    let key_bytes = read_string(public_key_blob, &mut key_pos)?;
+    if key_alg != SSH_ED25519_ALG {
+        bail!("unexpected signature key algorithm");
+    }
+    if key_pos != public_key_blob.len() || key_bytes != expected_key.as_slice() {
+        bail!("signature was made with an unexpected key");
+    }
+
+    let mut sig_pos = 0;
+    let sig_alg = read_string(signature_blob, &mut sig_pos)?;
+    let sig_bytes = read_string(signature_blob, &mut sig_pos)?;
+    if sig_alg != SSH_ED25519_ALG {
+        bail!("unexpected signature algorithm");
+    }
+    if sig_pos != signature_blob.len() || sig_bytes.len() != 64 {
+        bail!("invalid Ed25519 signature length");
+    }
+
+    let signed = sshsig_signed_data(namespace, reserved, hash_algorithm, message)?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &expected_key)
+        .verify(&signed, sig_bytes)
+        .map_err(|_| anyhow!("checksums.txt signature verification failed"))
+}
+
+/// Verify the Ed25519 SSHSIG signature over `checksums.txt` so a compromised
+/// release account cannot swap both the binary and its checksum. Unsigned
+/// releases are refused unless the user explicitly opts out.
+pub fn verify_checksum_signature(
+    checksums: &str,
+    signature: Option<&[u8]>,
+    allow_unsigned: bool,
+) -> Result<()> {
+    let Some(signature) = signature else {
+        if allow_unsigned {
+            eprintln!("warning: {ALLOW_UNSIGNED_ENV} is set; installing an unsigned release");
+            return Ok(());
+        }
+        bail!(
+            "release is missing {CHECKSUM_SIGNATURE_NAME}; refusing to install an unsigned update (set {ALLOW_UNSIGNED_ENV}=1 to override)"
+        );
+    };
+    let raw = decode_signature(signature)?;
+    verify_sshsig_signature(&raw, checksums.as_bytes())
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
     let mut out = String::with_capacity(64);
@@ -371,8 +547,15 @@ fn replace_current_exe(bytes: &[u8]) -> Result<()> {
         let tmp = exe.with_file_name(format!(".xdeck-update-{}", std::process::id()));
 
         let result = (|| -> Result<()> {
-            std::fs::write(&tmp, bytes)
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
                 .with_context(|| format!("cannot write {}", tmp.display()))?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
             std::fs::rename(&tmp, &exe).with_context(|| format!("cannot replace {}", exe.display()))
         })();
@@ -397,7 +580,16 @@ fn replace_current_exe(bytes: &[u8]) -> Result<()> {
 mod tests {
     use super::{
         Release, Version, current_target, is_newer_than_current, parse_checksum, sha256_hex,
+        verify_checksum_signature,
     };
+    const TEST_CHECKSUMS: &str = "xdeck-test-checksums\n";
+    const TEST_SIGNATURE: &str = r#"-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg+lDQejrtlNn32f5G3VGWnMFHf0
+Rl8cAW33ODUGc6nvIAAAANeGRlY2stcmVsZWFzZQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtz
+c2gtZWQyNTUxOQAAAEAmqvvHlZLW7nYMKZxNXxwNIY8jeYYACGamIoVTaMkR6Rk7aGUlzI
+sbHEUbMuHW92BkFSPsncAHY6oA1zR2OhUG
+-----END SSH SIGNATURE-----
+"#;
 
     #[test]
     fn test_version_parse_and_order() {
@@ -436,6 +628,28 @@ mod tests {
             Some("bb22")
         );
         assert!(parse_checksum(sums, "missing").is_none());
+    }
+
+    #[test]
+    fn test_verify_checksum_signature() {
+        assert!(
+            verify_checksum_signature(TEST_CHECKSUMS, Some(TEST_SIGNATURE.as_bytes()), false)
+                .is_ok()
+        );
+        // Raw base64 without armor is accepted as well.
+        let unarmored: String = TEST_SIGNATURE
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        assert!(
+            verify_checksum_signature(TEST_CHECKSUMS, Some(unarmored.as_bytes()), false).is_ok()
+        );
+        assert!(
+            verify_checksum_signature("tampered\n", Some(TEST_SIGNATURE.as_bytes()), false)
+                .is_err()
+        );
+        assert!(verify_checksum_signature(TEST_CHECKSUMS, None, false).is_err());
+        assert!(verify_checksum_signature(TEST_CHECKSUMS, None, true).is_ok());
     }
 
     #[test]

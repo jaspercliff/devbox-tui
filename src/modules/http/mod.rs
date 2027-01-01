@@ -1,6 +1,8 @@
+mod ai;
 pub mod client;
 pub mod code_link;
 mod code_picker;
+mod curl;
 mod external_edit;
 mod fuzzy;
 mod input;
@@ -69,6 +71,8 @@ const KEYBINDINGS_SIDEBAR: &[(&str, &str)] = &[
     ("/", "Filter"),
     ("[ / ]", "Collections / History"),
     ("Space s", "Send (history)"),
+    ("Space c / C", "Copy / Import cURL"),
+    ("Space i", "AI analyze response"),
     ("r", "Rename"),
 ];
 const KEYBINDINGS_URL: &[(&str, &str)] = &[
@@ -79,6 +83,8 @@ const KEYBINDINGS_URL: &[(&str, &str)] = &[
     ("Space w", "Save"),
     ("Space e", "Env"),
     ("Space R", "Edit doc"),
+    ("Space c / C", "Copy / Import cURL"),
+    ("Space i", "AI analyze response"),
     ("gd / gl", "Jump / Link code"),
     ("r", "Rename"),
 ];
@@ -99,6 +105,8 @@ const KEYBINDINGS_REQUEST: &[(&str, &str)] = &[
     ("Space s", "Send"),
     ("Space w", "Save"),
     ("Space e", "Env"),
+    ("Space c / C", "Copy / Import cURL"),
+    ("Space i", "AI analyze response"),
 ];
 const KEYBINDINGS_RESPONSE: &[(&str, &str)] = &[
     ("[ / ]", "Body / Headers"),
@@ -110,6 +118,8 @@ const KEYBINDINGS_RESPONSE: &[(&str, &str)] = &[
     ("Space w", "Save response"),
     ("Space V", "View in editor"),
     ("Space s", "Send"),
+    ("Space c / C", "Copy / Import cURL"),
+    ("Space i", "AI analyze response"),
 ];
 const KEYBINDINGS_CODE_PICKER: &[(&str, &str)] = &[
     ("Type", "Filter"),
@@ -130,9 +140,13 @@ impl Module for HttpModule {
         self.input_mode != InputMode::Normal
             || self.code_picker.active
             || self.workspace_picker.active
+            || self.ai_viewer.is_some()
     }
 
     fn vim_mode(&self) -> VimMode {
+        if self.ai_viewer.is_some() {
+            return VimMode::Command;
+        }
         if self.code_picker.active || self.workspace_picker.active {
             return VimMode::Search;
         }

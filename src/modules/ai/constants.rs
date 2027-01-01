@@ -63,6 +63,47 @@ pub const ERR_AI_FAILED: &str = "AI 生成失败：";
 pub const ERR_AI_EMPTY: &str = "AI 未返回内容";
 pub const ERR_AI_NO_COMMAND: &str = "未配置 AI 命令";
 
+// ── Streaming viewer ───────────────────────────────────────────────────────
+pub const AI_VIEWER_HINT: &str = "  j/k scroll · g/G top/bottom · y copy · Esc/q close ";
+pub const AI_VIEWER_LOADING: &str = "AI 生成中…";
+pub const AI_VIEWER_LOADING_SUFFIX: &str = "  ⟳ 生成中…";
+pub const AI_VIEWER_COPY_OK: &str = "已复制 AI 输出";
+pub const AI_VIEWER_PAGE_STEP: u16 = 12;
+
+// ── Generic prompt wrappers (shared by Todo / HTTP / Docker / GitHub) ───────
+pub const PH_CONTEXT: &str = "{context}";
+pub const SUBTASKS_PROMPT: &str = "你是一名任务拆解助手。请把下面的待办拆解为 3-6 条可执行的子任务。\n\
+要求：\n\
+1. 每行只输出一条子任务，不要编号、不要 Markdown 符号、不要解释或前言。\n\
+2. 每条尽量简短、可独立完成，使用与待办相同的语言。\n\
+3. 只根据给出的待办内容拆解，不要臆造无关任务。\n\n\
+待办标题：{title}\n\
+备注：{notes}\n\
+已有子任务（不要重复）：{existing}";
+pub const EMPTY_LIST_MARKER: &str = "（无）";
+pub const HTTP_RESPONSE_PROMPT: &str = "你是一名 HTTP 排错助手。请根据下面的请求与响应信息，用简洁的简体中文分析：\n\
+1. 响应状态或错误说明了什么。\n\
+2. 可能的原因（按可能性排序）。\n\
+3. 具体的排查与修复建议。\n\
+只根据给定内容回答，不要读取或修改任何文件。\n\n\
+请求与响应：\n{context}";
+pub const DOCKER_LOGS_PROMPT: &str = "你是一名运维助手。请根据下面的容器日志，用简洁的简体中文总结：\n\
+1. 关键事件与异常（附关键日志行）。\n\
+2. 可能的原因。\n\
+3. 建议的排查或修复步骤。\n\
+只根据给定日志回答，不要臆造未出现的内容。\n\n\
+来源：{title}\n\
+日志：\n{context}";
+pub const GITHUB_SUMMARY_PROMPT: &str = "你是一名开源协作助手。请根据下面的 {title} 内容，用简洁的简体中文输出：\n\
+1. 核心问题或需求摘要。\n\
+2. 关键点 / 影响范围。\n\
+3. 建议的下一步行动。\n\
+只根据给定内容回答，不要臆造。\n\n\
+内容：\n{context}";
+/// Max characters of response / logs / issue text embedded into a prompt.
+pub const AI_MAX_CONTEXT_CHARS: usize = 12_000;
+pub const AI_TRUNCATED_TAIL_MARKER: &str = "…（前文已截断）\n";
+
 /// Built-in default template: `opencode run --format json --title ...`.
 pub fn default_ai_command() -> Vec<String> {
     DEFAULT_AI_COMMAND
@@ -79,6 +120,8 @@ pub const AI_TRUNCATED_MARKER: &str = "\n…（后续 diff 已截断）";
 // ── Prompt placeholders ────────────────────────────────────────────────────
 pub const PH_DIFF: &str = "{diff}";
 pub const PH_TITLE: &str = "{title}";
+pub const PH_NOTES: &str = "{notes}";
+pub const PH_EXISTING: &str = "{existing}";
 pub const PH_PREFIXES: &str = "{prefixes}";
 pub const PH_STYLE: &str = "{style}";
 

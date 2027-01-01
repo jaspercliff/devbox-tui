@@ -44,6 +44,66 @@ fn module_with_tree() -> HttpModule {
     m
 }
 
+#[test]
+fn test_import_curl_command_updates_current_request() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut m = HttpModule::new();
+    m.workspace = test_workspace();
+    m.import_curl_command(
+        "curl -X POST 'https://api.example.com/items?page=2' -H 'Accept: application/json' -H 'Authorization: Bearer tok' --data-raw '{\"name\":\"Ada\"}'",
+        &tx,
+    );
+    assert_eq!(m.current.method, HttpMethod::Post);
+    assert_eq!(m.current.url, "https://api.example.com/items");
+    assert_eq!(m.current.params.len(), 1);
+    assert_eq!(m.current.body_type, BodyType::Json);
+    assert!(matches!(m.current.auth, AuthConfig::Bearer { token } if token == "tok"));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::Notify {
+            is_error: false,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn test_ai_command_without_response_reports_error() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut m = HttpModule::new();
+    m.workspace = test_workspace();
+    m.response = None;
+    m.response_error = None;
+    assert!(m.handle_command("ai", &tx));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::Notify { is_error: true, .. })
+    ));
+}
+
+#[test]
+fn test_import_curl_input_mode_requires_enter() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut m = HttpModule::new();
+    m.workspace = test_workspace();
+    m.input_mode = InputMode::ImportCurl {
+        buffer: String::new(),
+    };
+    for ch in "curl https://example.com/ping".chars() {
+        m.handle_key(KeyEvent::from(KeyCode::Char(ch)), &tx);
+    }
+    m.handle_key(KeyEvent::from(KeyCode::Enter), &tx);
+    assert_eq!(m.current.url, "https://example.com/ping");
+    assert_eq!(m.input_mode, InputMode::Normal);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::Notify {
+            is_error: false,
+            ..
+        })
+    ));
+}
+
 fn row_label(m: &HttpModule, row: &CollectionRow) -> String {
     match row {
         CollectionRow::Folder {

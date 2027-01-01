@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 const AUTH_PLACEMENT_HEADER: &str = "header";
 const AUTH_PLACEMENT_QUERY: &str = "query";
-const DEFAULT_REQUEST_NAME: &str = "New Request";
+pub(crate) const DEFAULT_REQUEST_NAME: &str = "New Request";
 const DEFAULT_URL_PREFIX: &str = "https://";
 const DEFAULT_ACCEPT_HEADER: &str = "Accept";
 const DEFAULT_ACCEPT_VALUE: &str = "application/json";
@@ -530,7 +530,7 @@ async fn build_multipart(fields: &[FormField]) -> Result<reqwest::multipart::For
     Ok(form)
 }
 
-fn build_full_url(spec: &HttpRequestSpec) -> Result<String, String> {
+pub(crate) fn build_full_url(spec: &HttpRequestSpec) -> Result<String, String> {
     let url_str = spec.url.trim();
     if url_str.is_empty() {
         return Err("URL cannot be empty".to_string());
@@ -584,7 +584,7 @@ fn apply_auth(
     req
 }
 
-fn has_body(method: HttpMethod) -> bool {
+pub(crate) fn has_body(method: HttpMethod) -> bool {
     !matches!(method, HttpMethod::Get | HttpMethod::Head)
 }
 

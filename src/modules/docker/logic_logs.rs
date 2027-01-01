@@ -11,6 +11,8 @@ const LOG_LINE_SEPARATOR: &str = "\n";
 const MSG_NO_LOGS_TO_SAVE: &str = "No logs to save";
 const MSG_SAVED_LOGS_TO: &str = "Saved logs to";
 const MSG_SAVE_LOGS_FAILED: &str = "Failed to save logs:";
+const MSG_AI_NO_LOGS: &str = "没有可总结的日志，请先打开日志";
+const MSG_AI_SUMMARY_TITLE: &str = " AI 日志总结 ";
 
 /// Sanitize a container / compose project name for use in a log filename.
 pub(super) fn sanitize_log_name(raw: &str) -> String {
@@ -34,6 +36,63 @@ pub(super) fn sanitize_log_name(raw: &str) -> String {
 }
 
 impl DockerModule {
+    /// Stream an AI summary of the currently buffered container / Compose logs.
+    pub(super) fn request_ai_log_summary(&mut self, tx: &mpsc::UnboundedSender<Action>) {
+        let logs: &VecDeque<String> = if self.sub_tab == DockerSubTab::Compose {
+            &self.compose_logs
+        } else {
+            &self.logs
+        };
+        if logs.is_empty() {
+            let _ = tx.send(Action::Notify {
+                message: MSG_AI_NO_LOGS.to_string(),
+                is_error: true,
+            });
+            return;
+        }
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let text = logs
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(LOG_LINE_SEPARATOR);
+        let source = self.log_source_name();
+        self.ai_seq = self.ai_seq.wrapping_add(1);
+        let seq = self.ai_seq;
+        self.ai_viewer = Some(crate::modules::ai::AiViewer::new(MSG_AI_SUMMARY_TITLE, seq));
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            use crate::modules::ai::{self, prompts as ai_prompts};
+            let prompt = ai_prompts::logs_prompt(&source, &text);
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let chunk_tx = tx.clone();
+            let result = ai::generate_stream(&cwd, &prompt, move |chunk| {
+                let _ = chunk_tx.send(Action::Docker(DockerAction::AiChunk {
+                    seq,
+                    chunk: chunk.to_string(),
+                }));
+            })
+            .await;
+            let _ = tx.send(Action::Docker(DockerAction::AiFinished { seq, result }));
+        });
+    }
+
+    pub(super) fn handle_ai_viewer_key(
+        &mut self,
+        key: KeyEvent,
+        tx: &mpsc::UnboundedSender<Action>,
+    ) -> bool {
+        let Some(mut viewer) = self.ai_viewer.take() else {
+            return false;
+        };
+        if !viewer.handle_key(key, tx) {
+            self.ai_viewer = Some(viewer);
+        }
+        true
+    }
+
     /// Name of the container or Compose project whose logs are currently shown.
     fn log_source_name(&self) -> String {
         if self.sub_tab == DockerSubTab::Compose {

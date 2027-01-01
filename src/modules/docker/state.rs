@@ -247,6 +247,10 @@ pub struct DockerModule {
     pub(super) file_browser_request: u64,
 
     pub modal: DockerModal,
+    /// Streaming AI log summary viewer (`a` / `:ai`).
+    pub ai_viewer: Option<crate::modules::ai::AiViewer>,
+    /// Monotonic AI request id; older chunks are discarded.
+    pub ai_seq: u64,
     pub(super) pending_exec: Option<(String, String)>,
 
     pub confirm_modal: Option<ConfirmTarget>,

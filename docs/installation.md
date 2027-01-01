@@ -19,14 +19,14 @@ x --version
 x
 ```
 
-脚本会自动识别平台，下载最新 release 的预编译二进制，并使用 release 中的 `checksums.txt` 校验 SHA-256，安装到 `~/.local/bin/xdeck` 并创建短命令 `x`。本地克隆仓库后也可以直接运行 `./install.sh`。
+脚本会自动识别平台，下载最新 release 的预编译二进制、`checksums.txt` 与 `checksums.txt.sig`，先验证 Ed25519 签名再校验 SHA-256，安装到 `~/.local/bin/xdeck` 并创建短命令 `x`。签名校验需要 `ssh-keygen`（macOS 与常见 Linux 均自带）；缺少签名文件的 release 默认拒绝安装，可设置 `XDECK_ALLOW_UNSIGNED=1` 显式放行。本地克隆仓库后也可以直接运行 `./install.sh`。
 
 可选参数 / 环境变量：
 
 ```bash
 ./install.sh /usr/local/bin           # 安装到自定义目录
 ./install.sh --version v0.2.0         # 指定 release tag，也可用 VERSION=v0.2.0
-./install.sh --from-source            # 从本地源码构建（需要 Rust 1.85+）
+./install.sh --from-source            # 从本地源码构建（需要 Rust 1.88+）
 INSTALL_DIR=/opt/bin ./install.sh
 XDECK_ALIAS="" ./install.sh          # 只装 xdeck，不创建 x 短命令
 ```
@@ -135,7 +135,7 @@ ln -sf xdeck ~/.local/bin/x
 
 ## 方式七：cargo install / 手动构建
 
-需要 Rust **1.85+**（使用 edition 2024）：
+需要 Rust **1.88+**（使用 edition 2024）：
 
 ```bash
 cargo install --path . --locked
@@ -165,7 +165,7 @@ x update --check     # 检查是否有新版本
 
 ## 升级
 
-- 安装脚本安装：重新运行安装脚本，或执行 `x update`（下载当前平台最新 release、校验 SHA-256 后原子替换自身）。
+- 安装脚本安装：重新运行安装脚本，或执行 `x update`（下载当前平台最新 release、校验 Ed25519 签名与 SHA-256 后原子替换自身）。
 - Homebrew：`brew upgrade xdeck`
 - APT：`sudo apt update && sudo apt install --only-upgrade xdeck`
 - DNF：`sudo dnf upgrade xdeck`

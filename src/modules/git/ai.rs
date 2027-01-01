@@ -47,7 +47,7 @@ impl GitModule {
         let hash = self.selected_commit_hash();
         let tx = tx.clone();
         tokio::spawn(async move {
-            let result = generate_ai_text(kind, hash).await;
+            let result = generate_ai_text(kind, hash, seq, &tx).await;
             let _ = tx.send(Action::Git(GitAction::AiTextGenerated { seq, result }));
         });
     }
@@ -130,7 +130,12 @@ async fn generate_branch_name() -> Result<String, String> {
     Ok(name)
 }
 
-async fn generate_ai_text(kind: AiViewKind, hash: Option<String>) -> Result<String, String> {
+async fn generate_ai_text(
+    kind: AiViewKind,
+    hash: Option<String>,
+    seq: u64,
+    tx: &mpsc::UnboundedSender<Action>,
+) -> Result<String, String> {
     let prompt = match kind {
         AiViewKind::Explain => {
             let context = client::ai_explain_context(hash.as_deref()).await?;
@@ -145,7 +150,14 @@ async fn generate_ai_text(kind: AiViewKind, hash: Option<String>) -> Result<Stri
             ai_prompts::pr_prompt(&context)
         }
     };
-    let raw = ai::generate(&client::repo_dir(), &prompt).await?;
+    let chunk_tx = tx.clone();
+    let raw = ai::generate_stream(&client::repo_dir(), &prompt, move |chunk| {
+        let _ = chunk_tx.send(Action::Git(GitAction::AiTextChunk {
+            seq,
+            chunk: chunk.to_string(),
+        }));
+    })
+    .await?;
     let text = raw.trim().to_string();
     if text.is_empty() {
         return Err(AI_PROMPT_EMPTY.to_string());

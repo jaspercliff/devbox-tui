@@ -61,7 +61,8 @@ x update --force    # 即使版本相同也强制重装最新 release
 ```
 
 - `--check` 与 `--force` 可以同时使用：只检查，不会下载或替换二进制。
-- 更新流程为：请求 GitHub 最新 release → 按当前平台选择资产 → 下载可执行文件与 `checksums.txt` → SHA-256 校验 → 写入同目录临时文件并原子替换。保存在 `xdeck` 同目录、指向它的短命令 `x` 会继续有效。
+- 更新流程为：请求 GitHub 最新 release → 按当前平台选择资产 → 下载可执行文件、`checksums.txt` 与 `checksums.txt.sig` → 校验 Ed25519 SSHSIG 签名（公钥内置于程序）→ SHA-256 校验 → 写入同目录临时文件、`fsync` 并原子替换。保存在 `xdeck` 同目录、指向它的短命令 `x` 会继续有效。
+- 默认拒绝安装缺少 `checksums.txt.sig` 或签名无效的 release；仅在明确信任时可用环境变量 `XDECK_ALLOW_UNSIGNED=1` 跳过签名检查（仍会校验 SHA-256）。
 - `x update` 需要当前二进制所在目录可写。通过 `apt` / `dnf` / `brew` 等包管理器安装到只读目录时，请优先使用对应包管理器的升级命令。
 - 目前仅支持 macOS 与 Linux；其他平台执行 `x update` 会报错。
 
@@ -101,7 +102,7 @@ x api sync --dry-run        # 只统计请求数，不写文件
 
 | 旧写法 | 新写法 |
 | --- | --- |
-| `x 1` … `x 6` | `x todo` / `x docker` / `x http` / `x git` / `x github` / `x utils` |
+| `x 1` … `x 7` | `x todo` / `x docker` / `x http` / `x git` / `x github` / `x utils` / `x ssh` |
 | `x --check-update` | `x update --check` |
 | `x self-update`、`x update`、`x upgrade`、`x --update` | `x update` |
 | `x self-update --check`、`x self-update --check-only` | `x update --check` |

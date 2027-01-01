@@ -74,6 +74,7 @@ Todo 不使用 `Space` 前缀 leader，所有操作均为直接按键（仅弹�
 | 看板 / 归档 `f` | 根据当前 Git 分支创建待办，或跳转到该分支已关联的待办 |
 | 分支命名框 `Tab`/`←`/`→`、`↑`/`↓`、字符输入、`Enter` | 切换前缀、选择候选名、编辑名称、生成并创建分支（`Esc` 取消），前缀芯片与候选行也可鼠标点击 |
 | 分支命名框 `Ctrl+G` | 调用配置的 AI 命令（默认 `opencode run`）根据待办标题生成分支名草稿并填入名称输入框（仍可编辑后再 `Enter` 确认） |
+| 子任务弹窗 / 详情弹窗 `Ctrl+G`、`:ai` | 调用 AI 拆解选中待办为子任务，流式显示在查看器中；生成完成后 `Enter` 追加为子任务（自动跳过已有项，可 `u` 撤销），`Esc` 取消 |
 | 归档视图 `Enter`/`i`/`u`、`x`、`c` | 恢复、删除（需确认）、清空归档（需确认） |
 | 归档视图 `/` | 归档待办搜索过滤 |
 | 归档视图 `V` | 返回 All |
@@ -110,6 +111,7 @@ Todo 不使用 `Space` 前缀 leader，所有操作均为直接按键（仅弹�
 - `:notes <文本>`：设置选中待办备注（空文本清除）
 - `:detail`：打开详情弹窗
 - `:subtasks`：打开子任务管理
+- `:ai`：用 AI 拆解选中待办为子任务（查看器内 `Enter` 应用、`Esc` 取消）
 - `:repeat <规则>`：设置任务重复（同时更新已设提醒的重复规则），支持 `daily` / `weekdays` / `weekly` / `monthly` / `every 3d` / `every 2w` / `weekdays mon,wed` / `nth 2,wed` / `off`
 - `:repeat until <YYYY-MM-DD|clear>` / `:repeat times <n|clear>`：设置重复截止日期 / 剩余次数
 - `:sort [manual|priority|due|created]`：设置只读排序视图（省略参数时循环切换）

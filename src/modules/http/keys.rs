@@ -13,6 +13,10 @@ impl HttpModule {
     /// nvim-style Normal mode: motions/verbs are direct keys, `Space` is the
     /// leader for HTTP operations, `dd` / `x` delete sidebar items.
     pub(super) fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
+        if self.ai_viewer.is_some() {
+            self.handle_ai_viewer_key(key, tx);
+            return;
+        }
         if self.workspace_picker.active {
             self.handle_workspace_picker_key(key, tx);
             return;
@@ -718,6 +722,13 @@ impl HttpModule {
             KeyCode::Char('E') => self.edit_body_in_editor(tx),
             KeyCode::Char('D') => self.edit_doc_in_editor(tx),
             KeyCode::Char('Y') => self.open_request_yml_in_editor(tx),
+            KeyCode::Char('c') => self.copy_curl_command(tx),
+            KeyCode::Char('C') => {
+                self.input_mode = InputMode::ImportCurl {
+                    buffer: String::new(),
+                };
+            }
+            KeyCode::Char('i') => self.request_ai_analysis(tx),
             KeyCode::Char('V') => self.view_response_in_editor(tx),
             KeyCode::Char('a') => self.new_request(),
             KeyCode::Char('A') => self.new_folder(),

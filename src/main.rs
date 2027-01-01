@@ -9,6 +9,8 @@ mod external_edit;
 mod modules;
 mod ocgen;
 mod session;
+#[cfg(test)]
+mod snapshot_tests;
 mod storage;
 mod telescope;
 mod theme;
@@ -17,7 +19,7 @@ mod update;
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossterm::event::Event;
 use futures_util::StreamExt;
 use tokio::{process::Command, sync::mpsc};
@@ -52,6 +54,20 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         cli::CliCommand::Tui { tab } => tab,
+    };
+
+    let _instance_lock = match storage::InstanceLock::acquire() {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+            eprintln!(
+                "xdeck is already running: state directory {} is locked by another instance",
+                storage::state_dir()
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_else(|| "~/.xdeck".to_string())
+            );
+            std::process::exit(1);
+        }
+        Err(err) => return Err(err).context("failed to lock the xdeck state directory"),
     };
 
     let config = crate::config::get();
@@ -97,93 +113,16 @@ async fn main() -> Result<()> {
                 }
             }
             Some(action) = rx.recv() => {
-                if let Action::OpenCode { file, line, symbol, reload_git } = &action {
-                    let result = if let Some(socket) = editor::embedded_nvim_socket() {
-                        editor::open_in_remote_nvim(&socket, file, *line, symbol.as_deref()).await
-                    } else {
-                        tui.suspend()?;
-                        let result =
-                            editor::open_external_editor(file, *line, symbol.as_deref()).await;
-                        tui.resume()?;
-                        // Recreate event stream after terminal resume
-                        events = tui.event_stream();
-                        result
-                    };
-
-                    if let Err(err) = result {
-                        let _ = tx.send(Action::Notify {
-                            message: err,
-                            is_error: true,
-                        });
-                    }
-                    if *reload_git {
-                        let _ = tx.send(Action::Git(crate::action::GitAction::RefreshRequested));
-                    }
-                } else if let Action::ExecShell { container_id, container_name, cli, env } = &action {
-                    tui.suspend()?;
-                    // Choose a shell that exists in the container, then hand the terminal to it.
-                    let mut status: Result<std::process::ExitStatus, String> =
-                        Err("Failed to exec shell: no shell found (tried /bin/bash, /bin/sh, /bin/ash, /bin/zsh)".to_string());
-                    let mut probe_err: Option<String> = None;
-                    let env_pairs: Vec<(&str, &str)> = env
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v.as_str()))
-                        .collect();
-                    for shell in ["/bin/bash", "/bin/sh", "/bin/ash", "/bin/zsh"] {
-                        let probe = Command::new(cli)
-                            .args(["exec", container_id, shell, "-c", "true"])
-                            .envs(env_pairs.iter().copied())
-                            .stdin(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .status()
-                            .await;
-                        match probe {
-                            Ok(p) if p.success() => {
-                                status = Command::new(cli)
-                                    .args(["exec", "-it", container_id, shell])
-                                    .envs(env_pairs.iter().copied())
-                                    .status()
-                                    .await
-                                    .map_err(|e| format!("Failed to exec shell: {e}"));
-                                break;
-                            }
-                            Ok(_) => continue,
-                            Err(e) => {
-                                probe_err = Some(format!("Failed to exec shell: {e}"));
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(msg) = probe_err {
-                        status = Err(msg);
-                    }
-                    tui.resume()?;
+                // Drain everything already queued before redrawing so bursts of
+                // background actions (logs, terminal output) coalesce into one frame.
+                let mut recreate_events =
+                    dispatch_action(action, &mut app, &tx, &mut tui).await?;
+                while let Ok(action) = rx.try_recv() {
+                    recreate_events |= dispatch_action(action, &mut app, &tx, &mut tui).await?;
+                }
+                if recreate_events {
                     // Recreate event stream after terminal resume
                     events = tui.event_stream();
-
-                    match status {
-                        Ok(s) if s.success() => {
-                            let _ = tx.send(Action::Notify {
-                                message: format!("Exited shell of {container_name}"),
-                                is_error: false,
-                            });
-                        }
-                        Ok(s) => {
-                            let _ = tx.send(Action::Notify {
-                                message: format!("Shell exited with status {s}"),
-                                is_error: true,
-                            });
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Action::Notify {
-                                message: e,
-                                is_error: true,
-                            });
-                        }
-                    }
-                } else {
-                    app.update(&action, &tx);
                 }
             }
         }
@@ -191,4 +130,117 @@ async fn main() -> Result<()> {
 
     tui.exit()?;
     Ok(())
+}
+
+/// Handle actions that need terminal suspension; everything else is forwarded
+/// to the modules. Returns true when the crossterm event stream must be
+/// recreated because the terminal was resumed.
+async fn dispatch_action(
+    action: Action,
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<Action>,
+    tui: &mut Tui,
+) -> Result<bool> {
+    if let Action::OpenCode {
+        file,
+        line,
+        symbol,
+        reload_git,
+    } = &action
+    {
+        let mut recreate_events = false;
+        let result = if let Some(socket) = editor::embedded_nvim_socket() {
+            editor::open_in_remote_nvim(&socket, file, *line, symbol.as_deref()).await
+        } else {
+            tui.suspend()?;
+            let result = editor::open_external_editor(file, *line, symbol.as_deref()).await;
+            tui.resume()?;
+            recreate_events = true;
+            result
+        };
+
+        if let Err(err) = result {
+            let _ = tx.send(Action::Notify {
+                message: err,
+                is_error: true,
+            });
+        }
+        if *reload_git {
+            let _ = tx.send(Action::Git(crate::action::GitAction::RefreshRequested));
+        }
+        return Ok(recreate_events);
+    }
+
+    if let Action::ExecShell {
+        container_id,
+        container_name,
+        cli,
+        env,
+    } = &action
+    {
+        tui.suspend()?;
+        // Choose a shell that exists in the container, then hand the terminal to it.
+        let mut status: Result<std::process::ExitStatus, String> = Err(
+            "Failed to exec shell: no shell found (tried /bin/bash, /bin/sh, /bin/ash, /bin/zsh)"
+                .to_string(),
+        );
+        let mut probe_err: Option<String> = None;
+        let env_pairs: Vec<(&str, &str)> =
+            env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        for shell in ["/bin/bash", "/bin/sh", "/bin/ash", "/bin/zsh"] {
+            let probe = Command::new(cli)
+                .args(["exec", container_id, shell, "-c", "true"])
+                .envs(env_pairs.iter().copied())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await;
+            match probe {
+                Ok(p) if p.success() => {
+                    status = Command::new(cli)
+                        .args(["exec", "-it", container_id, shell])
+                        .envs(env_pairs.iter().copied())
+                        .status()
+                        .await
+                        .map_err(|e| format!("Failed to exec shell: {e}"));
+                    break;
+                }
+                Ok(_) => continue,
+                Err(e) => {
+                    probe_err = Some(format!("Failed to exec shell: {e}"));
+                    break;
+                }
+            }
+        }
+        if let Some(msg) = probe_err {
+            status = Err(msg);
+        }
+        tui.resume()?;
+
+        match status {
+            Ok(s) if s.success() => {
+                let _ = tx.send(Action::Notify {
+                    message: format!("Exited shell of {container_name}"),
+                    is_error: false,
+                });
+            }
+            Ok(s) => {
+                let _ = tx.send(Action::Notify {
+                    message: format!("Shell exited with status {s}"),
+                    is_error: true,
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(Action::Notify {
+                    message: e,
+                    is_error: true,
+                });
+            }
+        }
+        return Ok(true);
+    }
+
+    app.update(&action, tx);
+    Ok(false)
 }

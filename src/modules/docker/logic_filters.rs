@@ -63,6 +63,8 @@ impl DockerModule {
             file_browser: None,
             file_browser_request: 0,
             modal: DockerModal::None,
+            ai_viewer: None,
+            ai_seq: 0,
             pending_exec: None,
             confirm_modal: None,
             pending_g: false,

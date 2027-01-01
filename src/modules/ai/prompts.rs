@@ -53,6 +53,112 @@ pub fn pr_prompt(context: &str) -> String {
     PR_PROMPT.replace(PH_DIFF, &truncate_diff(context))
 }
 
+/// Build the subtask-splitting prompt for one todo.
+pub fn subtasks_prompt(title: &str, notes: Option<&str>, existing: &[String]) -> String {
+    let notes = notes.map(str::trim).filter(|n| !n.is_empty()).unwrap_or("");
+    let existing = if existing.is_empty() {
+        EMPTY_LIST_MARKER.to_string()
+    } else {
+        existing.join(LIST_ITEM_SEPARATOR)
+    };
+    SUBTASKS_PROMPT
+        .replace(PH_TITLE, title.trim())
+        .replace(PH_NOTES, notes)
+        .replace(PH_EXISTING, &existing)
+}
+
+/// Parse an AI reply into clean subtask titles (one per line).
+pub fn parse_subtask_lines(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let mut text = line.trim();
+        // Strip common Markdown list markers: "- ", "* ", "1. ", "1) ".
+        loop {
+            let before = text;
+            if let Some(rest) = text
+                .strip_prefix("- ")
+                .or_else(|| text.strip_prefix("* "))
+                .or_else(|| text.strip_prefix("• "))
+            {
+                text = rest.trim();
+            }
+            if let Some(rest) = strip_ordered_marker(text) {
+                text = rest.trim();
+            }
+            // Strip `- [ ] ` / `[x] ` checkboxes.
+            for prefix in ["[ ] ", "[x] ", "[X] "] {
+                if let Some(rest) = text.strip_prefix(prefix) {
+                    text = rest.trim();
+                }
+            }
+            if text == before {
+                break;
+            }
+        }
+        if text.is_empty() || matches!(text, "-" | "*" | "•") || text.starts_with(CODE_FENCE) {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == text) {
+            out.push(text.to_string());
+        }
+    }
+    out
+}
+
+fn strip_ordered_marker(text: &str) -> Option<&str> {
+    let digits = text.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let rest = text.get(digits..)?;
+    let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
+    if !rest.starts_with(' ') {
+        return None;
+    }
+    Some(rest)
+}
+
+/// Build the HTTP response analysis prompt from a readable context block.
+pub fn http_response_prompt(context: &str) -> String {
+    HTTP_RESPONSE_PROMPT.replace(
+        PH_CONTEXT,
+        &truncate_front_safe(context, AI_MAX_CONTEXT_CHARS),
+    )
+}
+
+/// Build the Docker log summary prompt (keeps the most recent lines).
+pub fn logs_prompt(source: &str, logs: &str) -> String {
+    DOCKER_LOGS_PROMPT
+        .replace(PH_TITLE, source)
+        .replace(PH_CONTEXT, &truncate_tail_safe(logs, AI_MAX_CONTEXT_CHARS))
+}
+
+/// Build the GitHub issue / PR summary prompt.
+pub fn github_summary_prompt(kind: &str, context: &str) -> String {
+    GITHUB_SUMMARY_PROMPT.replace(PH_TITLE, kind).replace(
+        PH_CONTEXT,
+        &truncate_front_safe(context, AI_MAX_CONTEXT_CHARS),
+    )
+}
+
+fn truncate_front_safe(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push_str(AI_TRUNCATED_MARKER);
+    out
+}
+
+fn truncate_tail_safe(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let total = text.chars().count();
+    let tail: String = text.chars().skip(total - max_chars).collect();
+    format!("{AI_TRUNCATED_TAIL_MARKER}{tail}")
+}
+
 /// Keep diffs within a predictable size so prompts stay fast and cheap.
 pub fn truncate_diff(diff: &str) -> String {
     if diff.chars().count() <= AI_MAX_DIFF_CHARS {
@@ -299,6 +405,52 @@ mod tests {
         assert!(slug.len() <= AI_BRANCH_SEGMENT_MAX_CHARS);
         assert!(!slug.ends_with('-'));
         assert!(!slug.contains("--"));
+    }
+
+    #[test]
+    fn parse_subtask_lines_strips_markers_dedups_and_skips_fences() {
+        let raw = "```\n- 写测试\n* 写测试\n1. 改文档\n2) 检查编译\n- [ ] 提交 PR\n```\n\n- \n";
+        assert_eq!(
+            parse_subtask_lines(raw),
+            vec![
+                "写测试".to_string(),
+                "改文档".to_string(),
+                "检查编译".to_string(),
+                "提交 PR".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn subtasks_prompt_embeds_title_notes_and_existing() {
+        let prompt = subtasks_prompt("支持登录", Some("用 OAuth"), &["写测试".to_string()]);
+        assert!(prompt.contains("支持登录"));
+        assert!(prompt.contains("用 OAuth"));
+        assert!(prompt.contains("写测试"));
+        let empty = subtasks_prompt("t", None, &[]);
+        assert!(empty.contains(EMPTY_LIST_MARKER));
+    }
+
+    #[test]
+    fn logs_prompt_keeps_the_tail_when_truncated() {
+        let logs = format!(
+            "OLD-MARKER\n{}TAIL-MARKER",
+            "x".repeat(AI_MAX_CONTEXT_CHARS)
+        );
+        let prompt = logs_prompt("web", &logs);
+        assert!(prompt.contains("web"));
+        assert!(prompt.contains("TAIL-MARKER"));
+        assert!(!prompt.contains("OLD-MARKER"));
+        assert!(prompt.contains(AI_TRUNCATED_TAIL_MARKER.trim()));
+    }
+
+    #[test]
+    fn http_and_github_prompts_embed_context() {
+        let http = http_response_prompt("\"status\": 500");
+        assert!(http.contains("\"status\": 500"));
+        let gh = github_summary_prompt("GitHub Issue", "issue body");
+        assert!(gh.contains("GitHub Issue"));
+        assert!(gh.contains("issue body"));
     }
 
     #[test]

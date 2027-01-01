@@ -131,6 +131,23 @@ impl HttpModule {
             }
             return true;
         }
+        if cmd == "ai" {
+            self.request_ai_analysis(tx);
+            return true;
+        }
+        if cmd == "curl" || cmd.starts_with("curl ") {
+            let arg = cmd.strip_prefix("curl").unwrap_or("").trim();
+            if arg.is_empty() {
+                self.copy_curl_command(tx);
+            } else if super::ai::is_curl_import_flag(arg) {
+                self.input_mode = InputMode::ImportCurl {
+                    buffer: String::new(),
+                };
+            } else {
+                self.import_curl_command(arg, tx);
+            }
+            return true;
+        }
         if let Some(rest) = cmd
             .strip_prefix("mkdir")
             .or_else(|| cmd.strip_prefix("folder"))
@@ -350,6 +367,21 @@ impl HttpModule {
                             is_error: true,
                         });
                     }
+                }
+            }
+            HttpAction::AiChunk { seq, chunk } => {
+                if let Some(viewer) = &mut self.ai_viewer
+                    && viewer.seq == *seq
+                    && viewer.loading
+                {
+                    viewer.append_chunk(chunk);
+                }
+            }
+            HttpAction::AiFinished { seq, result } => {
+                if let Some(viewer) = &mut self.ai_viewer
+                    && viewer.seq == *seq
+                {
+                    viewer.finish(result.clone());
                 }
             }
             HttpAction::ResponseReceived { request_id, result } => {

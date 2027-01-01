@@ -14,6 +14,9 @@ mod tar;
 mod tests;
 mod types;
 
+const LOG_BATCH_MAX_LINES: usize = 200;
+const LOG_BATCH_FLUSH_MS: u64 = 50;
+
 pub use backend::*;
 pub use compose::*;
 pub use copy::*;

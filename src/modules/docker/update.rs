@@ -25,6 +25,10 @@ const CMD_SAVE_LOGS_SHORT: &str = "wlogs";
 
 impl DockerModule {
     pub(super) fn handle_command(&mut self, cmd: &str, tx: &mpsc::UnboundedSender<Action>) -> bool {
+        if cmd == "ai" {
+            self.request_ai_log_summary(tx);
+            return true;
+        }
         if let Some(rest) = cmd.strip_prefix(CMD_PULL) {
             let arg = rest.trim();
             if arg.is_empty() {
@@ -180,6 +184,21 @@ impl DockerModule {
         };
 
         match d_action {
+            DockerAction::AiChunk { seq, chunk } => {
+                if let Some(viewer) = &mut self.ai_viewer
+                    && viewer.seq == *seq
+                    && viewer.loading
+                {
+                    viewer.append_chunk(chunk);
+                }
+            }
+            DockerAction::AiFinished { seq, result } => {
+                if let Some(viewer) = &mut self.ai_viewer
+                    && viewer.seq == *seq
+                {
+                    viewer.finish(result.clone());
+                }
+            }
             DockerAction::Connected(ok) => {
                 self.connected = *ok;
                 if !ok {
@@ -267,13 +286,13 @@ impl DockerModule {
                     self.inspect_detail = Some(detail.clone());
                 }
             }
-            DockerAction::LogLine { container_id, line } => {
+            DockerAction::LogLines {
+                container_id,
+                lines,
+            } => {
                 if self.active_log_container.as_deref() == Some(container_id.as_str()) {
-                    if self.logs.len() >= MAX_LOG_LINES {
-                        self.logs.pop_front();
-                        self.log_match_pos = None;
-                    }
-                    self.logs.push_back(line.clone());
+                    append_log_lines(&mut self.logs, lines.iter().cloned());
+                    self.log_match_pos = None;
                 }
             }
             DockerAction::LogStreamEnded {
@@ -429,12 +448,9 @@ impl DockerModule {
                     }
                 }
             }
-            DockerAction::ComposeLogLine { project, line } => {
+            DockerAction::ComposeLogLines { project, lines } => {
                 if self.active_compose_project.as_deref() == Some(project.as_str()) {
-                    if self.compose_logs.len() >= MAX_COMPOSE_LOG_LINES {
-                        self.compose_logs.pop_front();
-                    }
-                    self.compose_logs.push_back(line.clone());
+                    append_compose_log_lines(&mut self.compose_logs, lines.iter().cloned());
                 }
             }
             DockerAction::ComposeLogEnded {
@@ -514,5 +530,70 @@ impl DockerModule {
                 }
             },
         }
+    }
+}
+
+fn append_log_lines(
+    logs: &mut std::collections::VecDeque<String>,
+    lines: impl IntoIterator<Item = String>,
+) {
+    for line in lines {
+        if logs.len() >= MAX_LOG_LINES {
+            logs.pop_front();
+        }
+        logs.push_back(line);
+    }
+}
+
+fn append_compose_log_lines(
+    logs: &mut std::collections::VecDeque<String>,
+    lines: impl IntoIterator<Item = String>,
+) {
+    for line in lines {
+        if logs.len() >= MAX_COMPOSE_LOG_LINES {
+            logs.pop_front();
+        }
+        logs.push_back(line);
+    }
+}
+
+#[cfg(test)]
+mod batch_log_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn batched_log_lines_append_and_cap() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut module = DockerModule::new(&tx);
+        module.active_log_container = Some("abc".to_string());
+        module.log_match_pos = Some(0);
+        let lines: Vec<String> = (0..(MAX_LOG_LINES + 5))
+            .map(|i| format!("line {i}"))
+            .collect();
+        module.update(
+            &Action::Docker(DockerAction::LogLines {
+                container_id: "abc".to_string(),
+                lines,
+            }),
+            &tx,
+        );
+        assert_eq!(module.logs.len(), MAX_LOG_LINES);
+        assert_eq!(module.logs.front().map(String::as_str), Some("line 5"));
+        assert!(module.log_match_pos.is_none());
+
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        let mut compose = DockerModule::new(&tx2);
+        compose.active_compose_project = Some("proj".to_string());
+        compose.update(
+            &Action::Docker(DockerAction::ComposeLogLines {
+                project: "proj".to_string(),
+                lines: vec!["a".to_string(), "b".to_string()],
+            }),
+            &tx2,
+        );
+        assert_eq!(
+            compose.compose_logs.iter().cloned().collect::<Vec<_>>(),
+            vec!["a".to_string(), "b".to_string()]
+        );
     }
 }

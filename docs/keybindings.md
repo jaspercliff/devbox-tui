@@ -54,7 +54,8 @@
 - `:due <YYYY-MM-DD|MM-DD|clear>`：设置或清除目标待办截止日期
 - `:notes <文本>`：设置选中待办备注
 - `:detail`：打开只读详情弹窗（`j`/`k` 滚动）
-- `:subtasks`：打开子任务管理（首行 `own` 为父任务自身；`a` 追加、`o` 选中项后新增、`J`/`K` 排序、`r` 编辑、`x` 删除、`P` 提升为独立待办、`y` 复制清单、`Space`/`Enter` 勾选）
+- `:subtasks`：打开子任务管理（首行 `own` 为父任务自身；`a` 追加、`o` 选中项后新增、`J`/`K` 排序、`r` 编辑、`x` 删除、`P` 提升为独立待办、`y` 复制清单、`Space`/`Enter` 勾选；子任务弹窗内 `Ctrl+G` 用 AI 拆解子任务）
+- `:ai`：用 AI 拆解选中待办为子任务（流式查看器内 `Enter` 应用、`Esc` 取消）
 - `:repeat <规则>`：任务重复，支持 `daily` / `weekdays` / `weekly` / `monthly` / `every 3d` / `every 2w` / `weekdays mon,wed` / `nth 2,wed` / `off`；`:repeat until <日期|clear>` / `:repeat times <n|clear>` 设置重复限制
 - `:sort [manual|priority|due|created]`：只读排序视图（看板 `O` 循环切换）
 - `:cicon <集合> <图标|clear>` / `:ccolor <集合> <颜色|clear>`：集合图标（单字符）与颜色（`red` / `green` / `yellow` / `blue` / `magenta` / `cyan` / `orange` / `gray`）
@@ -78,6 +79,7 @@
 - `:exec [命令]`：在选中容器执行交互命令
 - `:cp [路径]`：打开容器文件浏览器（支持目录浏览与多选拷贝）
 - `:savelogs [路径]` / `:wlogs [路径]`：将当前容器或 Compose 项目日志保存到文件（省略路径时弹出带默认文件名的输入窗）
+- `a`（或 `:ai`）：AI 总结当前容器 / Compose 日志（流式查看器）
 - Compose 页详情区 `Config` 的配置文件路径为可点击链接，单击或在 Compose 页按 `e`（或点 `Edit` 按钮）用 `$EDITOR` / 宿主 Neovim 打开对应 compose 文件编辑
 - `:run`：打开创建并运行容器表单
 - `:prune`：清理当前子标签的未使用资源
@@ -98,6 +100,8 @@
 - `:mkdir <目录>` / `:folder <目录>`：新建目录（支持 `a/b` 嵌套）
 - `:fmt` / `:format`：格式化 JSON Body
 - `:saveresponse` / `:saveresp`：将响应体保存到本地文件
+- `Space c` / `Space C`（或 `:curl` / `:curl -i` / `:curl <命令>`）：复制当前请求为 `curl` 命令 / 导入 `curl` 命令
+- `Space i`（或 `:ai`）：AI 分析最新响应或请求错误（流式查看器）
 - `:api sync [选项]`：在 x 内读取 springdoc `/v3/api-docs`（或 `-f` 本地 JSON）生成 OpenCollection 请求并自动重新加载 HTTP 工作区，选项同 `x api sync`
 
 ### Git (`4`)
@@ -131,6 +135,7 @@
 - 子视图：`1` Summary（默认首页，年度贡献热力图）/ `2` Pulls / `3` Issues / `4` Actions，`[` / `]` 循环切换；Pulls 过滤 `Open` / `Review requested` / `All`，Issues 过滤 `Assigned to me` / `Created by me` / `All open`（`f` / `F` 循环）
 - 通用键位：`j` / `k` / `↑` / `↓` 移动或滚动，`gg` / `G` 首尾，`PgUp` / `PgDn` 与 `Ctrl+u` / `Ctrl+d` 详情翻页，`Tab` / `Enter` 切换列表 / 详情焦点，`Esc` 返回列表，`o` 在浏览器打开，`r` 刷新
 - Pulls：`c` 检出 PR 分支，`m` 合并（确认框内 `y` merge commit / `s` squash / `r` rebase），`x` 关闭，`X` 重新打开
+- Pulls / Issues 详情焦点 `a`（或 `:ai`）：流式生成 AI 摘要（查看器内 `j`/`k`、`g`/`G` 滚动，`y` 复制，`Esc`/`q` 关闭）
 - Issues：`n` 新建 Issue，`c` 评论，`x` 关闭，`X` 重新打开
 - Actions：`l` 查看 run 日志（失败日志优先，回退完整日志），`R` 重跑（确认框）；日志查看器内 `j` / `k`、`Ctrl+d` / `Ctrl+u`、`gg` / `G` 滚动，`Esc` / `q` 关闭
 - Summary 首页：年度贡献热力图（`gh api graphql` 查询登录账号的 `contributionsCollection`），右侧列出当年及前 5 年；选中色块以黄色高亮；`h` / `l`（`←` / `→`）前后一天，`k` / `j`（`↑` / `↓`）前后一周，`gg` / `G` 该年首尾，`y` / `Y` 切换更早 / 更晚年份，`r` 重新加载；也可点击色块或年份行选中

@@ -37,6 +37,10 @@ impl DockerModule {
     /// nvim-style Normal mode: operations are direct keys (some scoped by focus),
     /// `dd` / `x` remove the selected resource.
     pub(super) fn handle_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) {
+        if self.ai_viewer.is_some() {
+            self.handle_ai_viewer_key(key, tx);
+            return;
+        }
         if self.confirm_modal.is_some() {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
@@ -250,6 +254,7 @@ impl DockerModule {
                 });
             }
             KeyCode::Char('w') => self.open_save_logs(tx),
+            KeyCode::Char('a') => self.request_ai_log_summary(tx),
             KeyCode::Char('F') => {
                 if self.sub_tab == DockerSubTab::Compose {
                     self.compose_log_follow = !self.compose_log_follow;

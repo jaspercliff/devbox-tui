@@ -677,6 +677,9 @@ impl GitHubModule {
                 refresh,
                 refresh_git,
             } => self.on_operation_finished(result.clone(), *refresh, *refresh_git, tx),
+            _ => {
+                self.apply_ai_action(action);
+            }
         }
     }
 
@@ -1062,6 +1065,10 @@ impl GitHubModule {
     // ── Modal key handling ─────────────────────────────────────────────────
 
     fn handle_modal_key(&mut self, key: KeyEvent, tx: &mpsc::UnboundedSender<Action>) -> bool {
+        if self.ai_viewer.is_some() {
+            self.handle_ai_viewer_key(key, tx);
+            return true;
+        }
         if self.error_modal.is_some() {
             match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => self.error_modal = None,
@@ -1347,6 +1354,7 @@ impl GitHubModule {
             KeyCode::Char('n') => self.handle_new_issue(),
             KeyCode::Char('l') => self.handle_logs(tx),
             KeyCode::Char('R') => self.handle_rerun(),
+            KeyCode::Char('a') => self.request_ai_summary(tx),
             _ => {}
         }
     }
@@ -1409,12 +1417,16 @@ impl Module for GitHubModule {
             || self.confirm.is_some()
             || self.input.is_some()
             || self.log_viewer.is_some()
+            || self.ai_viewer.is_some()
     }
 
     fn vim_mode(&self) -> VimMode {
         if self.input.is_some() {
             VimMode::Insert
-        } else if self.error_modal.is_some() || self.confirm.is_some() || self.log_viewer.is_some()
+        } else if self.error_modal.is_some()
+            || self.confirm.is_some()
+            || self.log_viewer.is_some()
+            || self.ai_viewer.is_some()
         {
             VimMode::Command
         } else {
@@ -1476,6 +1488,10 @@ impl Module for GitHubModule {
             }
             VIEW_COMMAND_SUMMARY | VIEW_COMMAND_CONTRIBUTIONS | VIEW_COMMAND_CONTRIB => {
                 self.switch_tab(GitHubTab::Summary, tx);
+                true
+            }
+            "ai" => {
+                self.request_ai_summary(tx);
                 true
             }
             _ => false,

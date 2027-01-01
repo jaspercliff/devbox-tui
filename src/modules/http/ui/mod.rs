@@ -109,6 +109,15 @@ pub fn render_http(module: &mut HttpModule, frame: &mut Frame, area: Rect) {
         InputMode::ConfirmDelete { target } => {
             render_delete_confirm_modal(frame, area, target);
         }
+        InputMode::ImportCurl { buffer } => render_input_modal(
+            frame,
+            area,
+            " ⌘ Import from cURL ",
+            theme::magenta(),
+            buffer,
+            "curl -X POST https://...",
+            "Import",
+        ),
         _ => {}
     }
 
@@ -119,6 +128,10 @@ pub fn render_http(module: &mut HttpModule, frame: &mut Frame, area: Rect) {
 
     if module.workspace_picker.active {
         render_workspace_picker(module, frame, area);
+    }
+
+    if let Some(viewer) = &module.ai_viewer {
+        viewer.render(frame, area);
     }
 }
 

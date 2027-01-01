@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 impl DockerClient {
@@ -98,22 +100,38 @@ impl DockerClient {
         });
 
         let mut stream = self.inner.logs(&container_id, options);
+        let mut batch: Vec<String> = Vec::with_capacity(LOG_BATCH_MAX_LINES);
+
+        let flush = |batch: &mut Vec<String>| {
+            if batch.is_empty() {
+                return;
+            }
+            let _ = tx.send(Action::Docker(DockerAction::LogLines {
+                container_id: container_id.clone(),
+                lines: std::mem::take(batch),
+            }));
+        };
 
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => {
+                    flush(&mut batch);
                     break;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(LOG_BATCH_FLUSH_MS)), if !batch.is_empty() => {
+                    flush(&mut batch);
                 }
                 item = stream.next() => {
                     match item {
                         Some(Ok(output)) => {
                             let line = output.to_string().trim_end_matches(['\r', '\n']).to_string();
-                            let _ = tx.send(Action::Docker(DockerAction::LogLine {
-                                container_id: container_id.clone(),
-                                line,
-                            }));
+                            batch.push(line);
+                            if batch.len() >= LOG_BATCH_MAX_LINES {
+                                flush(&mut batch);
+                            }
                         }
                         Some(Err(e)) => {
+                            flush(&mut batch);
                             let _ = tx.send(Action::Docker(DockerAction::LogStreamEnded {
                                 container_id: container_id.clone(),
                                 error: Some(e.to_string()),
@@ -121,6 +139,7 @@ impl DockerClient {
                             break;
                         }
                         None => {
+                            flush(&mut batch);
                             let _ = tx.send(Action::Docker(DockerAction::LogStreamEnded {
                                 container_id: container_id.clone(),
                                 error: None,

@@ -4,13 +4,15 @@
 
 ## 1. 核心事件循环
 
-进入事件循环前，[src/main.rs](../src/main.rs) 先识别交互式 rebase 使用的隐藏编辑器模式（`--git-editor sequence|message`），再由 [src/cli.rs](../src/cli.rs) 解析顶层命令（模块直达、`update`、`api`，见 [命令行](cli.md)），随后初始化主题、panic hook 与终端，并派生一次后台版本检查任务。
+进入事件循环前，[src/main.rs](../src/main.rs) 先识别交互式 rebase 使用的隐藏编辑器模式（`--git-editor sequence|message`），再由 [src/cli.rs](../src/cli.rs) 解析顶层命令（模块直达、`update`、`api`，见 [命令行](cli.md)）。启动 TUI 前会通过 [src/storage.rs](../src/storage.rs) 对 `~/.xdeck` 获取单实例文件锁，第二个实例会直接提示并退出；随后初始化主题、panic hook 与终端，并派生一次后台版本检查任务。
 
 事件循环通过 `tokio::select!` 并发监听三类事件：
 
 1. **Tick 定时器**（默认 `250ms`，可在 `config.json` 配置）：驱动 Toast 过期、Todo 提醒检查、自动归档与会话定时持久化。
 2. **终端输入流**（`crossterm::event::EventStream`）：处理 `Event::Key`（仅响应 `Press`）与 `Event::Mouse`（单击/双击/拖拽）。
-3. **后台 `Action` 通道**（`mpsc::UnboundedReceiver<Action>`）：接收各异步任务回传的状态更新，并在执行 `docker exec -it` 或打开外部编辑器时挂起/恢复终端；SSH 交互式会话改为在 TUI 内部通过 `portable-pty` 常驻运行，不再挂起终端。
+3. **后台 `Action` 通道**（`mpsc::UnboundedReceiver<Action>`）：接收各异步任务回传的状态更新，并在执行 `docker exec -it` 或打开外部编辑器时挂起/恢复终端；SSH 交互式会话改为在 TUI 内部通过 `portable-pty` 常驻运行，不再挂起终端。每轮循环会一次性排空队列里已积累的 Action 后只渲染一帧，避免日志/终端输出突发时逐条重绘。
+
+高频输出在源头做合并与限流：Docker 日志每 50ms 或满 200 行批量发送（`LogLines` / `ComposeLogLines`），SSH PTY 输出经有界队列与 8ms 合并窗口转发（待发送缓冲上限 64KB），既保证小段输出及时送达，又避免慢 UI 导致内存无界增长。
 
 ## 2. 目录结构
 
@@ -24,11 +26,12 @@ src/
 ├── click.rs           # 每帧注册的鼠标点击区域与双击检测（ClickTracker）
 ├── config.rs          # ~/.xdeck/config.json 加载、全局 keymap 覆盖与环境变量覆盖
 ├── session.rs         # ~/.xdeck/session.json 会话状态保存与恢复
-├── storage.rs         # 原子写入工具（temp file + rename）
+├── storage.rs         # 原子写入（唯一临时文件 + fsync + 0600）、状态目录 0700、单实例锁
 ├── theme.rs           # TokyoNight Dark/Light 主题与 VimMode 状态色
 ├── tui.rs             # Raw mode / AlternateScreen / Panic Hook 管理
-├── update.rs          # 启动版本检查、`x update` 下载与 SHA-256 校验
+├── update.rs          # 启动版本检查、`x update` 下载、SHA-256 与 Ed25519 签名校验
 ├── external_edit.rs   # 多行草稿外部编辑：临时文件暂存、文件变更轮询、文本规范化（供 HTTP / Utils / Git / GitHub 复用）
+├── ocgen/             # `x api sync`：OpenAPI 解析、源码索引与 OpenCollection 生成
 └── modules/
     ├── mod.rs         # Module trait 定义
     ├── ai/            # AI CLI 子进程封装（命令模板可配置，默认 `opencode run --format json`）、prompt 构造与输出清洗

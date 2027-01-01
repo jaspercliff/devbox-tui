@@ -1327,6 +1327,11 @@ pub enum TodoModal {
     ReminderList {
         selected: usize,
     },
+    /// Streaming AI subtask-splitting viewer for one todo (`Enter` applies).
+    AiSubtasks {
+        id: u64,
+        viewer: crate::modules::ai::AiViewer,
+    },
 }
 
 /// Where a [`TodoModal::SubtaskInput`] was opened from, so cancel / save can

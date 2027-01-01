@@ -113,6 +113,8 @@ impl HttpModule {
             body_editor,
             doc_editor,
             sidebar_search: String::new(),
+            ai_viewer: None,
+            ai_seq: 0,
             response: None,
             response_error: None,
             response_scroll: 0,

@@ -2,6 +2,7 @@
 name = "xdeck"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "All-in-one developer TUI: Docker, HTTP, Git, and Utilities"
 license = "MIT"
 
@@ -23,6 +24,12 @@ tokio-util = "0.7"
 tui-textarea = "0.7"
 unicode-width = "0.2"
 vt100 = "0.15"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+insta = "1.49"
 
 [profile.release]
 opt-level = "z"

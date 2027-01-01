@@ -2,7 +2,7 @@
 # Install xdeck (short command `x`).
 #
 # By default downloads the latest prebuilt release binary from GitHub and
-# verifies it against the release checksums.txt.
+# verifies it against the signed release checksums.txt (Ed25519 signature).
 #
 # Usage:
 #   ./install.sh                         # latest release -> ~/.local/bin
@@ -11,6 +11,7 @@
 #   ./install.sh --from-source           # build from the local checkout
 #   INSTALL_DIR=/opt/bin ./install.sh
 #   XDECK_ALIAS="" ./install.sh         # do not create the `x` symlink
+#   XDECK_ALLOW_UNSIGNED=1 ./install.sh # allow releases without checksums.txt.sig
 #
 # Remote install:
 #   curl -fsSL https://raw.githubusercontent.com/jaspercliff/xdeck/main/install.sh | sh
@@ -28,7 +29,7 @@ usage() {
 Install xdeck (short command `x`).
 
 By default downloads the latest prebuilt release binary from GitHub and
-verifies it against the release checksums.txt.
+verifies it against the signed release checksums.txt.
 
 Usage:
   ./install.sh                         # latest release -> ~/.local/bin
@@ -37,6 +38,7 @@ Usage:
   ./install.sh --from-source           # build from the local checkout
   INSTALL_DIR=/opt/bin ./install.sh
   XDECK_ALIAS="" ./install.sh         # do not create the `x` symlink
+  XDECK_ALLOW_UNSIGNED=1 ./install.sh # allow releases without checksums.txt.sig
 
 Remote install:
   curl -fsSL https://raw.githubusercontent.com/jaspercliff/xdeck/main/install.sh | sh
@@ -122,7 +124,7 @@ print_path_note() {
 install_from_source() {
   cd "$SCRIPT_DIR"
   if ! command -v cargo >/dev/null 2>&1; then
-    echo "error: cargo not found. Install Rust (1.85+): https://rustup.rs" >&2
+    echo "error: cargo not found. Install Rust (1.88+): https://rustup.rs" >&2
     exit 1
   fi
 
@@ -191,6 +193,19 @@ sha256_file() {
   fi
 }
 
+verify_checksums_signature() {
+  local data="$1" sig="$2" pub="$3"
+  if ! command -v ssh-keygen >/dev/null 2>&1; then
+    echo "error: ssh-keygen is required to verify the release signature" >&2
+    exit 1
+  fi
+  printf 'xdeck %s\n' "$(cat "$pub")" >"$pub.allowed"
+  if ! ssh-keygen -Y verify -f "$pub.allowed" -I xdeck -n xdeck-release -s "$sig" <"$data" >/dev/null 2>&1; then
+    echo "error: checksums.txt signature verification failed" >&2
+    exit 1
+  fi
+}
+
 install_prebuilt() {
   local target base tmp asset expected actual
   target="$(detect_target)"
@@ -217,6 +232,20 @@ install_prebuilt() {
   fi
   if ! fetch "$base/checksums.txt" "$tmp/checksums.txt"; then
     echo "error: failed to download checksums.txt from $base" >&2
+    exit 1
+  fi
+
+  cat >"$tmp/xdeck-signing.pub" <<'EOF'
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPpQ0Ho67ZTZ99n+Rt1RlpzBR39EZfHAFt9zg1BnOp7y xdeck release signing
+EOF
+  if fetch "$base/checksums.txt.sig" "$tmp/checksums.txt.sig" 2>/dev/null; then
+    verify_checksums_signature "$tmp/checksums.txt" "$tmp/checksums.txt.sig" "$tmp/xdeck-signing.pub"
+    echo "==> Verified checksums.txt signature"
+  elif [ "${XDECK_ALLOW_UNSIGNED:-0}" = "1" ]; then
+    echo "warning: checksums.txt.sig is missing; continuing because XDECK_ALLOW_UNSIGNED=1" >&2
+  else
+    echo "error: failed to download checksums.txt.sig from $base" >&2
+    echo "       Refusing to install an unsigned release (set XDECK_ALLOW_UNSIGNED=1 to override)." >&2
     exit 1
   fi
 

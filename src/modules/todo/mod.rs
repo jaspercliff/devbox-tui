@@ -150,6 +150,24 @@ impl Module for TodoModule {
                 Err(err) => Self::notify(tx, err.clone(), true),
             }
         }
+        if let Action::Todo(TodoAction::AiChunk { seq, chunk }) = action {
+            if let TodoModal::AiSubtasks { viewer, .. } = &mut self.modal
+                && viewer.seq == *seq
+                && viewer.loading
+            {
+                viewer.append_chunk(chunk);
+            }
+            return;
+        }
+        if let Action::Todo(TodoAction::AiFinished { seq, result }) = action {
+            if let TodoModal::AiSubtasks { viewer, .. } = &mut self.modal
+                && viewer.seq == *seq
+            {
+                viewer.finish(result.clone());
+                self.ai_pending = false;
+            }
+            return;
+        }
         if !matches!(action, Action::Tick) {
             return;
         }
@@ -355,6 +373,14 @@ impl Module for TodoModule {
             }
             CMD_SUBTASKS => {
                 self.open_subtasks(tx);
+                true
+            }
+            CMD_AI => {
+                if let Some(id) = self.selected_item_id() {
+                    self.request_ai_subtasks(id, tx);
+                } else {
+                    Self::notify(tx, MSG_AI_NO_ITEMS.to_string(), true);
+                }
                 true
             }
             CMD_FROM_BRANCH => {
